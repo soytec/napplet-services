@@ -6,7 +6,7 @@ import { RelayPool } from 'applesauce-relay';
 import { finalizeEvent, generateSecretKey } from 'nostr-tools';
 import { lastValueFrom, toArray } from 'rxjs';
 import { buildRelay, localFixtureTarget, seedLocalRelay } from '../../scripts/relay';
-import { verifiedEvent } from '../../packages/protocol/src';
+import { verifiedEvent } from '@soytec/protocol';
 
 let directory: string;
 let binary: string;

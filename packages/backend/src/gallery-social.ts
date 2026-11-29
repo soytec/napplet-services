@@ -1,6 +1,6 @@
-import { gallerySearchSchema, type SignedEvent } from '../../protocol/src';
-import { socialScope } from '../../protocol/src/social';
-import { matchesGallery } from '../../protocol/src/topics';
+import { gallerySearchSchema, type SignedEvent } from '@soytec/protocol';
+import { socialScope } from '@soytec/protocol/social';
+import { matchesGallery } from '@soytec/protocol/topics';
 import { manifestBlocked, manifestFeatured } from '../../moderation/src/policy';
 import { communityEntries, catalogStatus } from './public-catalog';
 import type { PublicNapplet } from './public-model';

@@ -1,8 +1,8 @@
 import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
-import { backendIdentity, startBackend } from '../../../packages/multiplayer/src/service';
+import { backendIdentity, startBackend } from '@soytec/creator/multiplayer/service';
 import { effectiveBackendCreators } from '../../../packages/moderation/src/policy';
-import { validateProvider } from '../../../packages/multiplayer/src/client';
+import { validateProvider } from '@soytec/runtime/multiplayer/client';
 
 const keyPath =
   process.env.SPACE_CVM_KEY_PATH || resolve(import.meta.dir, '../../../.local/contextvm/identity');

@@ -1,6 +1,6 @@
 import { cachedVideoBytes, videoBytesResponse } from './preview-videos';
 import { blocked, manifestBlocked } from '../../moderation/src/policy';
-import type { CachedPreview } from '../../protocol/src/preview';
+import type { CachedPreview } from '@soytec/protocol/preview';
 import { readPublicCatalog, publicDirectory } from './public-catalog';
 import { cachedPreviewBytes } from './preview-images';
 import { indexedRevision, indexStore } from './indexed-catalog';
@@ -33,7 +33,7 @@ export async function previewResponse(id: string, request: Request) {
   const bytes = await previewImage(id);
   // Reuse the existing generated card for deleted/corrupt cached images as well as absent ones.
   if (!bytes) return (await import('./og')).ogResponse(id, request);
-  const { sha256 } = await import('../../protocol/src/artifact');
+  const { sha256 } = await import('@soytec/protocol/artifact');
   const etag = `"preview-${await sha256(bytes)}"`;
   const headers = {
     'Content-Type': 'image/png',

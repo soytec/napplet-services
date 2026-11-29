@@ -13,8 +13,8 @@ import {
   deletionTemplate,
   socialView,
   commentLikeTemplate,
-} from '../../protocol/src/social';
-import { aggregateHash, type SignedEvent } from '../../protocol/src';
+} from '@soytec/protocol/social';
+import { aggregateHash, type SignedEvent } from '@soytec/protocol';
 const author = generateSecretKey(),
   alice = generateSecretKey(),
   bob = generateSecretKey();

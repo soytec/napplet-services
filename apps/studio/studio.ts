@@ -8,9 +8,9 @@ import {
   DiagnosticError,
   formatDiagnostic,
   redactDiagnostic,
-} from '../../packages/diagnostics/src';
-import { regularFile, checkSource, inspectProject } from '../../packages/publish/src/project';
-import { checkPublication } from '../cli/src/publish-check';
+} from '@soytec/protocol/diagnostics';
+import { regularFile, checkSource, inspectProject } from '@soytec/creator/publish/project';
+import { checkPublication } from './publish-check';
 import { releaseBaseline } from './release-baseline';
 import {
   ASSET_LOCK,
@@ -19,11 +19,8 @@ import {
   assetBytes,
   MAX_ASSET_BYTES,
   type ManagedAsset,
-} from '../../packages/assets/src';
-import { materializePreview } from '../cli/src/frozen-preview';
-import { studioPreviewHtml } from './preview-layout';
-import { previewAssets } from '../cli/src/preview/assets';
-import { startPreviewServer } from '../cli/src/preview/server';
+} from '@soytec/creator/assets';
+import { materializePreview } from './frozen-preview';
 import { run } from './process';
 import { connectionInput, type Connections } from './connections';
 import { defaultSteps } from './connections-model';
@@ -60,9 +57,9 @@ import { prepareProposal, proposeReviewed } from './proposal';
 import { proposalProgress } from './proposal-progress';
 import { mergeInput, prepareMerge, freezeMerge, submitMerge, mergeRuntimeContents } from './merge';
 import { nip19 } from 'nostr-tools';
-import { publicationStatus, type PublishOptions } from '../../packages/publish/src';
-import { readBinding } from '../../packages/publish/src/binding';
-import { standaloneProject } from '../cli/src/standalone-project';
+import { publicationStatus, type PublishOptions } from '@soytec/creator/publish';
+import { readBinding } from '@soytec/creator/publish/binding';
+import { standaloneProject } from '@soytec/creator/standalone-project';
 
 export type StudioOptions = {
   directory: string;
@@ -1021,21 +1018,15 @@ export class Studio {
   }
   private async openPreview(directory: string) {
     if (this.options.preview) return this.options.preview(directory);
-    const assets = await previewAssets();
-    const html = studioPreviewHtml(assets.html);
-    const server = startPreviewServer(
-      pathToFileURL(directory + '/'),
-      0,
-      false,
-      { ...assets, html },
-      { network: 'public', readOnly: true },
-    );
-    return {
-      url: server.url.href,
-      stop: () => {
-        void server.stop(true);
+    throw new DiagnosticError(
+      'STUDIO_PREVIEW',
+      'Hosted Studio requires an explicit preview delivery adapter.',
+      {
+        operation: 'open studio draft preview',
+        recovery:
+          'Configure HostedPreviews (or a preview adapter) when constructing Studio; per-draft loopback preview servers are disabled in napplet-services.',
       },
-    };
+    );
   }
   async preview(id: string) {
     const p = this.project(id);

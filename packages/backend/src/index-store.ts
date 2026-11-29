@@ -1,12 +1,12 @@
-import { validatedVideo } from '../../protocol/src/preview-video';
+import { validatedVideo } from '@soytec/protocol/preview-video';
 import { Database } from 'bun:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { verifiedEvent, type SignedEvent } from '../../protocol/src';
+import { verifiedEvent, type SignedEvent } from '@soytec/protocol';
 import { publicNapplet, type PublicNapplet } from './public-model';
-import { validatedPreview } from '../../protocol/src/preview';
-import { missingDomains } from '../../runtime/src/capabilities';
-import { publicationKey } from '../../protocol/src/publication-order';
+import { validatedPreview } from '@soytec/protocol/preview';
+import { missingDomains } from '@soytec/runtime/capabilities';
+import { publicationKey } from '@soytec/protocol/publication-order';
 
 // NIP-01 replacement comes before NIP-5D package admission. An invalid new
 // package still replaces the old package; duplicate/missing d tags cannot revive it.

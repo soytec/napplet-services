@@ -1,10 +1,10 @@
 import { featuredGallery } from './featured';
 import { manifestFeatured } from '../../moderation/src/policy';
-import type { GallerySearch } from '../../protocol/src';
-import { discoveryFacets, matchesGallery, topicFacets } from '../../protocol/src/topics';
+import type { GallerySearch } from '@soytec/protocol';
+import { discoveryFacets, matchesGallery, topicFacets } from '@soytec/protocol/topics';
 import type { PublicNapplet } from './public-model';
 import { catalogStatus, communityEntries } from './public-catalog';
-import { comparePublications } from '../../protocol/src/publication-order';
+import { comparePublications } from '@soytec/protocol/publication-order';
 
 export const GALLERY_PAGE_SIZE = 24;
 export function galleryPage(entries: PublicNapplet[], search: GallerySearch) {

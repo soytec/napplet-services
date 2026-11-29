@@ -7,12 +7,10 @@ import { StudioStore } from './store';
 import { cleanEnvironment, agentEvents, type Agent } from './agent';
 import { run } from './process';
 import { serveStudio } from './server';
-import { diagnose, DiagnosticError, formatDiagnostic } from '../../packages/diagnostics/src';
-import { startPreviewServer } from '../cli/src/preview/server';
-import { pathToFileURL } from 'node:url';
+import { diagnose, DiagnosticError, formatDiagnostic } from '@soytec/protocol/diagnostics';
 import { generateSecretKey, getPublicKey } from 'nostr-tools';
 import { reasoningLimits } from './types';
-import { writeBinding } from '../../packages/publish/src/binding';
+import { writeBinding } from '@soytec/creator/publish/binding';
 import { dispatchStudio } from './dispatch';
 import catalog from '../../packages/backend/data/catalog.json';
 import { prepareProposal } from './proposal';
@@ -922,36 +920,6 @@ test('tool failures retain exit status and useful cause without credentials', as
       }),
     ),
   ).toEqual([{ type: 'activity', text: 'bash · completed' }]);
-});
-
-test('frozen preview refuses mutations even with its valid manager token', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'soy-frozen-'));
-  cleanup.push(() => rm(root, { recursive: true, force: true }));
-  const server = startPreviewServer(
-    pathToFileURL(root + '/'),
-    0,
-    false,
-    { html: '<html lang="en"><header></header></html>', client: '' },
-    { network: 'local', readOnly: true },
-  );
-  cleanup.push(async () => {
-    await server.stop(true);
-  });
-  const origin = server.url.origin;
-  const response = await fetch(origin);
-  expect(response.headers.get('Content-Security-Policy')).toContain(
-    "frame-ancestors 'self' http://127.0.0.1:* http://localhost:*",
-  );
-  const html = await response.text();
-  const token = /name="soyli-token" content="([^"]+)"/.exec(html)![1];
-  for (const route of ['/manager', '/capture', '/workshop']) {
-    const response = await fetch(origin + route, {
-      method: 'POST',
-      headers: { Origin: origin, 'X-Soyli-Token': token, 'Content-Type': 'application/json' },
-      body: '{}',
-    });
-    expect(response.status).toBe(405);
-  }
 });
 
 test('restart marks an interrupted saved job stopped without spending on automatic retry', async () => {

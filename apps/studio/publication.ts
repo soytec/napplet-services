@@ -1,18 +1,18 @@
 import { z } from 'zod';
 import { join } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { projectSchema } from '../../packages/publish/src/config';
-import { inspectProject, regularFile, type PublishPlan } from '../../packages/publish/src/project';
-import { committedSource, inspectHistory } from '../../packages/publish/src/git-source';
-import { publishProject, publicationStatus, type PublishOptions } from '../../packages/publish/src';
-import { sha256 } from '../../packages/protocol/src';
-import { prepareSharingIdentity } from '../cli/src/share-project';
-import { checkPublication } from '../cli/src/publish-check';
-import { pushSource } from '../../packages/collaboration/src/service';
-import { PublicationRelays } from '../../packages/publish/src/relay';
-import type { Network } from '../../packages/identity/src/signer';
-import { DiagnosticError } from '../../packages/diagnostics/src';
-import type { Diagnostic } from '../../packages/diagnostics/src';
+import { projectSchema } from '@soytec/creator/publish/config';
+import { inspectProject, regularFile, type PublishPlan } from '@soytec/creator/publish/project';
+import { committedSource, inspectHistory } from '@soytec/creator/publish/git-source';
+import { publishProject, publicationStatus, type PublishOptions } from '@soytec/creator/publish';
+import { sha256 } from '@soytec/protocol';
+import { prepareSharingIdentity } from './sharing-identity';
+import { checkPublication } from './publish-check';
+import { pushSource } from '@soytec/creator/collaboration';
+import { PublicationRelays } from '@soytec/creator/publish/relay';
+import type { Network } from '@soytec/creator/identity/signer';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
+import type { Diagnostic } from '@soytec/protocol/diagnostics';
 import { run } from './process';
 import { releaseConfig, releaseFile } from './release-baseline';
 
@@ -65,7 +65,7 @@ export type ReleaseReview = {
   plan: PublishPlan;
   media: Media[];
   repository: { address: string | null; origin: string; hosted: boolean };
-  previousCurrent?: import('../../packages/protocol/src').SignedEvent;
+  previousCurrent?: import('@soytec/protocol').SignedEvent;
 };
 export type Published = Exclude<Awaited<ReturnType<typeof publishProject>>, { status: 'dry_run' }>;
 export type PublicationState = {

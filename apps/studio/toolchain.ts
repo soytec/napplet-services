@@ -1,8 +1,8 @@
 import { mkdir, writeFile, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export const studioSoyli = (root: string, override?: string) =>
-  override ? [override] : [process.execPath, join(root, 'apps/cli/src/index.ts')];
+export const studioSoyli = (_root: string, override?: string) =>
+  override ? [override] : ['soyli'];
 
 /** Agent shell commands must use the same soyLI as scaffold/setup/verification. */
 export async function studioToolPath(directory: string, command: string[], path = '') {

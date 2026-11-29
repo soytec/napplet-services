@@ -2,10 +2,10 @@ import { test, expect } from 'bun:test';
 import { mkdtemp, writeFile, readFile, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { sourceGit } from '../../../packages/grasp/src/client';
+import { sourceGit } from '@soytec/creator/grasp';
 import { Connections } from '../connections';
 import { HostedTools } from './runner';
-import { DiagnosticError } from '../../../packages/diagnostics/src';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
 import type { ContainerJobs } from './container';
 
 test('isolated publication checks retain measured coverage and warnings; older workers remain readable', async () => {

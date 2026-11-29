@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import { readBlob } from 'isomorphic-git';
-import { sourceGit } from '../../packages/grasp/src/client';
-import { projectSchema } from '../../packages/publish/src/config';
-import { checkSource } from '../../packages/publish/src/project';
-import { DiagnosticError } from '../../packages/diagnostics/src';
+import { sourceGit } from '@soytec/creator/grasp';
+import { projectSchema } from '@soytec/creator/publish/config';
+import { checkSource } from '@soytec/creator/publish/project';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
 import type { Project } from './types';
 
 /** Choose only a server-recorded, previously published source revision. */

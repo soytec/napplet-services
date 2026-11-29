@@ -2,7 +2,7 @@ import { test, expect } from 'bun:test';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { sourceGit } from '../../grasp/src/client';
+import { sourceGit } from '@soytec/creator/grasp';
 import { gitSourceLoader } from './build';
 import { generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { downloadPackNative } from './source-http';

@@ -1,4 +1,4 @@
-import discoveryRelays from '../../nostr/discovery-relays.json';
+import discoveryRelays from '@soytec/runtime/nostr/discovery-relays.json';
 
 /** Deployment hints are browser-facing addresses; index reads may use VPS loopback. */
 export function browserRelayDefaults(indexRelays: string[], publicHints = '') {

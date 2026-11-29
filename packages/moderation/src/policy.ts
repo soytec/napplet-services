@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { z } from 'zod';
-import { legacySnapshotAddress } from '../../protocol/src/manifest';
+import { legacySnapshotAddress } from '@soytec/protocol/manifest';
 import { normalizeTarget, ruleTypes, type RuleType } from './targets';
 export { normalizeTarget, ruleTypes, type RuleType } from './targets';
 

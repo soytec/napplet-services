@@ -1,10 +1,10 @@
 import { mkdir, chmod, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
-import { DiagnosticError, redactDiagnostic } from '../../packages/diagnostics/src';
+import { DiagnosticError, redactDiagnostic } from '@soytec/protocol/diagnostics';
 import { run } from './process';
 import { defaultSteps, providers, type Provider } from './connections-model';
-import { regularFile } from '../../packages/publish/src/project';
+import { regularFile } from '@soytec/creator/publish/project';
 import { reasoningLimits } from './types';
 import { workspaceMap } from './agent-context';
 

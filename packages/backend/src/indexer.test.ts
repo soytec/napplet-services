@@ -10,14 +10,14 @@ import {
   matchFilter,
   type Filter,
 } from 'nostr-tools';
-import { aggregateHash, encodeAddress, sha256, type SignedEvent } from '../../protocol/src';
+import { aggregateHash, encodeAddress, sha256, type SignedEvent } from '@soytec/protocol';
 import { IndexWorker, indexConfig } from './index-worker';
 import { manifestKey, indexedProjection } from './index-store';
 import { indexedLookup, indexStore, indexedArtifact } from './indexed-catalog';
 import { communityEntries } from './public-catalog';
 import { browseGallery } from './gallery';
 import { publicationResponse } from './publication-response';
-import { confirmWebsite } from '../../publish/src/website';
+import { confirmWebsite } from '@soytec/creator/publish/website';
 
 const oldDirectory = process.env.SPACE_INDEX_DIR;
 let directory = '',

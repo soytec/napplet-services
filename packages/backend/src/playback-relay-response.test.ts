@@ -1,10 +1,10 @@
 import { expect, test } from 'bun:test';
 import { RelayPool, type RelayOptions } from 'applesauce-relay';
 import { finalizeEvent } from 'nostr-tools';
-import { PlaybackNostr } from '../../nostr/src/playback';
-import { directReadPool } from '../../nostr/src/playback';
+import { PlaybackNostr } from '@soytec/runtime/nostr/playback';
+import { directReadPool } from '@soytec/runtime/nostr/playback';
 import { createPlaybackRelayResponder } from './playback-relay-response';
-import { readRelayUrl } from '../../nostr/src/relay-policy';
+import { readRelayUrl } from '@soytec/runtime/nostr/relay-policy';
 
 const manifest = 'a'.repeat(64);
 const origin = 'https://napplet.example';

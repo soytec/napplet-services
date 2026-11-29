@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { DiagnosticError, diagnose } from '../../../packages/diagnostics/src';
+import { DiagnosticError, diagnose } from '@soytec/protocol/diagnostics';
 import type { StudioSurface } from '../surface';
 import type { StudioStreamEvent } from '../types';
 import { dispatchStudio } from '../dispatch';

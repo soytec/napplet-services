@@ -1,6 +1,6 @@
 import { readdir, lstat, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
-import { DiagnosticError } from '../../../packages/diagnostics/src';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
 
 /** Admission guards supplement the deployment's dedicated, size-limited volume.
  * Credentials and drafts are retained when admission is refused. */

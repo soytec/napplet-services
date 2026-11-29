@@ -3,10 +3,10 @@ import {
   manifestSourceCommit,
   manifestSourceLocation,
   sourceArchiveReference,
-} from '../../protocol/src/source-archive';
-import { sha256, type SignedEvent } from '../../protocol/src';
-import { validateManifest } from '../../protocol/src/manifest';
-import { sourceArchive } from '../../remix/src/archive';
+} from '@soytec/protocol/source-archive';
+import { sha256, type SignedEvent } from '@soytec/protocol';
+import { validateManifest } from '@soytec/protocol/manifest';
+import { sourceArchive } from '@soytec/creator/remix/archive';
 export const sourceInput = z.object({
   revision: z.string().regex(/^[a-f0-9]{64}$/),
   file: z.string().max(200).optional(),

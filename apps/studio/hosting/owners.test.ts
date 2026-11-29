@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { DiagnosticError } from '../../../packages/diagnostics/src';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
 import type { StudioSurface } from '../surface';
 import { OwnerStudios } from './owners';
 

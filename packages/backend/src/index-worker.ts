@@ -5,18 +5,18 @@ import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { matchFilter, type Filter } from 'nostr-tools';
-import { PublicationRelays } from '../../publish/src/relay';
-import { MAX_READ_ARTIFACT_BYTES, sha256 } from '../../protocol/src';
-import { validateManifest } from '../../protocol/src/manifest';
-import { PREVIEW_PROFILE } from '../../protocol/src/preview';
-import { RUNTIME_PROFILE, missingDomains } from '../../runtime/src/capabilities';
+import { PublicationRelays } from '@soytec/creator/publish/relay';
+import { MAX_READ_ARTIFACT_BYTES, sha256 } from '@soytec/protocol';
+import { validateManifest } from '@soytec/protocol/manifest';
+import { PREVIEW_PROFILE } from '@soytec/protocol/preview';
+import { RUNTIME_PROFILE, missingDomains } from '@soytec/runtime/capabilities';
 import { downloadArtifact } from './blossom';
 import { discoverPreviewMetadata } from './preview-discovery';
 import { indexPreviewImages } from './preview-images';
 import { IndexStore, indexedProjection } from './index-store';
 import { DiscoveryQueue, targetBlocked } from './discovery-queue';
-import { decodeAddress, type SignedEvent } from '../../protocol/src';
-import type { DiscoveryTarget } from '../../protocol/src/discovery';
+import { decodeAddress, type SignedEvent } from '@soytec/protocol';
+import type { DiscoveryTarget } from '@soytec/protocol/discovery';
 import { discoverFromHints } from './preview-discovery';
 
 type HydrateOptions = {

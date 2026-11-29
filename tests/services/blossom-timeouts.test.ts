@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PrivateKeySigner } from 'applesauce-signers/signers/private-key-signer';
 import { createBlossom } from '../../services/blossom/server';
-import { blossomAuthorization } from '../../packages/blossom/src/client';
-import { sha256 } from '../../packages/protocol/src';
+import { blossomAuthorization } from '@soytec/creator/blossom/client';
+import { sha256 } from '@soytec/protocol';
 
 /** Write literal HTTP framing: Bun 1.3.8's node:http adapter drops Content-Length
  * for streamed writes, and newer versions delay early responses until end(). */
@@ -26,7 +26,7 @@ function rawUpload(port: number, length: number, hash: string, authorization: st
       if (!finished) fail(new Error('Upload connection closed before a complete response'));
     });
     socket.on('data', (chunk) => {
-      raw = Buffer.concat([raw, chunk]);
+      raw = Buffer.concat([raw, typeof chunk === 'string' ? Buffer.from(chunk) : chunk]);
       if (raw.length > 16384) return fail(new Error('Upload response exceeds test limit'));
       const boundary = raw.indexOf('\r\n\r\n');
       if (boundary < 0) return;

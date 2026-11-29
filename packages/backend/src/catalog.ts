@@ -1,17 +1,17 @@
 import { blocked, manifestBlocked } from '../../moderation/src/policy';
 import fixtures from '../data/catalog.json';
-import { manifestArchetypes } from '../../protocol/src/manifest';
-import { manifestTopics, matchesGallery } from '../../protocol/src/topics';
+import { manifestArchetypes } from '@soytec/protocol/manifest';
+import { manifestTopics, matchesGallery } from '@soytec/protocol/topics';
 import { withPublicationLink } from './publication-link';
 import { publicArtifact, readPublicCatalog } from './public-catalog';
-import { preparePlayback } from '../../runtime/src/playback';
+import { preparePlayback } from '@soytec/runtime/playback';
 import { indexedArtifact, indexedRevision, indexStore } from './indexed-catalog';
 import {
   decodeAddress,
   identityAddress,
   validateRelease,
   type GallerySearch,
-} from '../../protocol/src';
+} from '@soytec/protocol';
 
 const records = fixtures.map((record) => ({
   ...record,

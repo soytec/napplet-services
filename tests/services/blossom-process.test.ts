@@ -7,9 +7,9 @@ import { RelayPool } from 'applesauce-relay';
 import { lastValueFrom, toArray } from 'rxjs';
 import { blossomBuildID, seedLocalBlossom } from '../../scripts/blossom';
 import { buildRelay } from '../../scripts/relay';
-import { uploadBlob } from '../../packages/blossom/src/client';
-import { aggregateHash, sha256 } from '../../packages/protocol/src';
-import { validateManifest } from '../../packages/protocol/src/manifest';
+import { uploadBlob } from '@soytec/creator/blossom/client';
+import { aggregateHash, sha256 } from '@soytec/protocol';
+import { validateManifest } from '@soytec/protocol/manifest';
 
 let directory: string;
 let bundle: string;

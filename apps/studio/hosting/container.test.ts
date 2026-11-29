@@ -25,7 +25,7 @@ test('unsupported dependencies survive the worker boundary with operator recover
     signal: AbortSignal.timeout(5000),
     operation: 'set up soyLI project',
   });
-  const { diagnose, formatDiagnostic } = await import('../../../packages/diagnostics/src');
+  const { diagnose, formatDiagnostic } = await import('@soytec/protocol/diagnostics');
   const diagnostic = diagnose(result.failure);
   expect(diagnostic.code).toBe('STUDIO_PROFILE');
   expect(diagnostic.operation).toBe('set up soyLI project');
@@ -88,7 +88,7 @@ test('large recovery frames never enter the failure diagnostic or displace the u
   expect(Buffer.from(result.files['src/main.ts'], 'base64').toString()).toContain(
     'private recovered source',
   );
-  const { diagnose, formatDiagnostic } = await import('../../../packages/diagnostics/src');
+  const { diagnose, formatDiagnostic } = await import('@soytec/protocol/diagnostics');
   const message = formatDiagnostic(diagnose(result.failure));
   expect(message).toContain('STUDIO_TIMEOUT');
   expect(message).not.toContain('do-not-show');
@@ -219,7 +219,7 @@ test('failed jobs return validated recovery files and an actionable redacted fai
     operation: 'build draft',
   });
   expect(Buffer.from(result.files['src/main.ts'], 'base64').toString()).toBe('saved');
-  const { diagnose, formatDiagnostic } = await import('../../../packages/diagnostics/src');
+  const { diagnose, formatDiagnostic } = await import('@soytec/protocol/diagnostics');
   const message = formatDiagnostic(diagnose(result.failure));
   expect(message).toContain('TS2322');
   expect(message).toContain('2');

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { PrivateKeySigner } from 'applesauce-signers/signers/private-key-signer';
 import type { EventTemplate } from 'nostr-tools';
 import fixtures from '../data/catalog.json';
-import { sha256, encodeAddress } from '../../protocol/src';
+import { sha256, encodeAddress } from '@soytec/protocol';
 import { adminResponse } from './admin-response';
 import {
   blocked,

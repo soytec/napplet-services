@@ -1,10 +1,10 @@
-import { sourceGit } from '../../packages/grasp/src/client';
-import { inspectHistory } from '../../packages/publish/src/git-source';
-import { regularFile, checkSource } from '../../packages/publish/src/project';
-import { readBounded } from '../../packages/blossom/src/client';
+import { sourceGit } from '@soytec/creator/grasp';
+import { inspectHistory } from '@soytec/creator/publish/git-source';
+import { regularFile, checkSource } from '@soytec/creator/publish/project';
+import { readBounded } from '@soytec/creator/blossom/client';
 import { cleanEnvironment } from './agent';
 import { gitDigest, gitLimits, gitPath, type GitSnapshot } from './browser-git-contract';
-import { DiagnosticError, ToolOutput } from '../../packages/diagnostics/src';
+import { DiagnosticError, ToolOutput } from '@soytec/protocol/diagnostics';
 
 /** Read-only transfer: ordinary Git objects and source bytes, never .git/config or credentials. */
 export async function exportBrowserGit(root: string): Promise<GitSnapshot> {

@@ -1,12 +1,12 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { sourceGit } from '../../grasp/src/client';
+import { sourceGit } from '@soytec/creator/grasp';
 import { LIMITS, manifestSchema, sourceSchema } from './contracts';
 import { blob } from './source-files';
 import { jsonLines } from './worker-process';
 import { ISOLATION } from './sandbox';
-import { diagnose } from '../../diagnostics/src';
+import { diagnose } from '@soytec/protocol/diagnostics';
 
 for await (const message of jsonLines(Bun.stdin.stream(), ISOLATION.sourcePackBytes * 2)) {
   const directory = await mkdtemp(join(tmpdir(), 'source-'));

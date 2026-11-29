@@ -2,9 +2,9 @@ import { mkdir, rename } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { PrivateKeySigner } from 'applesauce-signers/signers/private-key-signer';
-import { blossomAuthorization, readBounded, uploadBlob } from '../packages/blossom/src/client';
-import { blossomOrigin, type BlobDescriptor } from '../packages/blossom/src/protocol';
-import { sha256, validateRelease } from '../packages/protocol/src';
+import { blossomAuthorization, readBounded, uploadBlob } from '@soytec/creator/blossom/client';
+import { blossomOrigin, type BlobDescriptor } from '@soytec/creator/blossom/protocol';
+import { sha256, validateRelease } from '@soytec/protocol';
 
 const root = resolve(import.meta.dir, '..');
 export const blossomBundle = resolve(root, '.local/bin/blossom.js');

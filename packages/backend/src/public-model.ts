@@ -1,6 +1,6 @@
-import { linkedMedia } from '../../protocol/src/linked-media';
-import { manifestSourceLocation } from '../../protocol/src/source-archive';
-import { cachedVideoSchema } from '../../protocol/src/preview-video';
+import { linkedMedia } from '@soytec/protocol/linked-media';
+import { manifestSourceLocation } from '@soytec/protocol/source-archive';
+import { cachedVideoSchema } from '@soytec/protocol/preview-video';
 import { z } from 'zod';
 import { nip19 } from 'nostr-tools';
 import {
@@ -8,14 +8,14 @@ import {
   encodeAddress,
   decodeAddress,
   MAX_READ_ARTIFACT_BYTES,
-} from '../../protocol/src';
-import { validateManifest } from '../../protocol/src/manifest';
-import { missingDomains } from '../../runtime/src/capabilities';
-import { cachedPreviewSchema } from '../../protocol/src/preview';
-import { manifestTopics } from '../../protocol/src/topics';
+} from '@soytec/protocol';
+import { validateManifest } from '@soytec/protocol/manifest';
+import { missingDomains } from '@soytec/runtime/capabilities';
+import { cachedPreviewSchema } from '@soytec/protocol/preview';
+import { manifestTopics } from '@soytec/protocol/topics';
 import { resolvedIconUrl, resolvedScreenshotUrl } from '../../client/src/manifest-icon';
-import { manifestScreenshotSources, manifestVideoSources } from '../../protocol/src/presentation';
-export { default as DEFAULT_PUBLIC_RELAYS } from '../../nostr/discovery-relays.json';
+import { manifestScreenshotSources, manifestVideoSources } from '@soytec/protocol/presentation';
+export { default as DEFAULT_PUBLIC_RELAYS } from '@soytec/runtime/nostr/discovery-relays.json';
 
 export const PUBLIC_CACHE_TTL = 15 * 60 * 1000;
 // Shared by gallery URLs, SSR share metadata, and the renderer's cache validators.

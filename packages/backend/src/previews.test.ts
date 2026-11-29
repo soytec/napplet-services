@@ -12,8 +12,8 @@ import {
   validatedPreview,
   MAX_PREVIEW_BYTES,
   PREVIEW_PROFILE,
-} from '../../protocol/src/preview';
-import { sha256 } from '../../protocol/src';
+} from '@soytec/protocol/preview';
+import { sha256 } from '@soytec/protocol';
 import { normalizePreview, indexPreviewImages } from './preview-images';
 import { previewResponse, previewImage } from './previews';
 import { ogResponse, ogImage } from './og';

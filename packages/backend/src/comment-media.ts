@@ -2,8 +2,8 @@ import {
   commentParts,
   commentMediaUrl,
   type CommentMedia,
-} from '../../protocol/src/comment-content';
-import { sha256, verifiedEvent } from '../../protocol/src';
+} from '@soytec/protocol/comment-content';
+import { sha256, verifiedEvent } from '@soytec/protocol';
 import { blocked } from '../../moderation/src/policy';
 import { socialContext, socialService } from './social-service';
 import { CommunityError } from '../../community/src/store';

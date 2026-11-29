@@ -1,4 +1,4 @@
-import { decodeAddress, identityAddress } from '../../protocol/src';
+import { decodeAddress, identityAddress } from '@soytec/protocol';
 import { manifestBlocked, readPolicy } from '../../moderation/src/policy';
 import { communityEntries, resolvePublicNapplet } from './public-catalog';
 import type { PublicNapplet } from './public-model';

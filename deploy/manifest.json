@@ -1,0 +1,101 @@
+{
+  "schema": "soytec-deploy-manifest/v1",
+  "environment": "template",
+  "note": "Public deployment manifest template pinning component, package, contract, toolchain, and schema versions. Contains zero secrets or private keys.",
+  "origins": {
+    "site": "https://napplet.soy",
+    "blossom": "https://blossom.napplet.soy",
+    "grasp": "https://git.napplet.soy",
+    "relay": "wss://napplet.soy/relay"
+  },
+  "runtime": {
+    "servicesBun": "1.3.8",
+    "servicesCpuProfile": "legacy-x64",
+    "imageBuilderBun": "1.3.11",
+    "soyliBinaryBun": "1.4.3"
+  },
+  "packages": {
+    "soytecProtocol": "0.35.0",
+    "soytecRuntime": "0.35.0",
+    "soytecCreator": "0.35.0",
+    "soytecServiceContracts": "0.1.0"
+  },
+  "contracts": {
+    "serviceContracts": "1",
+    "catalogSsrApi": "1",
+    "hostedStudioHttpSse": "1",
+    "draftPreview": "1"
+  },
+  "components": {
+    "web": {
+      "repository": "soytec/napplet-soy",
+      "release": "pending-phase-3-cutover",
+      "port": 3000
+    },
+    "studio": {
+      "repository": "soytec/napplet-services",
+      "entrypoint": "apps/studio/hosting/main.ts",
+      "release": "0.1.0",
+      "transport": "https-sse",
+      "port": 19352,
+      "cpuProfile": "legacy-x64"
+    },
+    "catalog": {
+      "repository": "soytec/napplet-services",
+      "entrypoint": "services/catalog-api/server.ts",
+      "release": "0.1.0",
+      "port": 19350,
+      "ssrLoopbackHost": "127.0.0.1"
+    },
+    "indexer": {
+      "repository": "soytec/napplet-services",
+      "entrypoint": "services/indexer/index.ts",
+      "release": "0.1.0"
+    },
+    "worker": {
+      "repository": "soytec/napplet-services",
+      "profile": "legacy-x64",
+      "imageDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "baseImage": "oven/bun@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "bun": "1.3.8",
+      "opencode": "1.19.3",
+      "node": "24.21.0",
+      "pnpm": "10.8.0"
+    },
+    "soyli": {
+      "repository": "soytec/soyli",
+      "version": "0.35.0",
+      "bridgeRelease": "soyli-v0.36.0"
+    },
+    "relay": {
+      "repository": "soytec/napplet-services",
+      "source": "services/relay",
+      "bind": "127.0.0.1:19347"
+    },
+    "blossom": {
+      "repository": "soytec/napplet-services",
+      "entrypoint": "services/blossom/index.ts",
+      "bind": "127.0.0.1:19348"
+    },
+    "grasp": {
+      "repository": "soytec/napplet-services",
+      "config": "services/grasp/upstream.json",
+      "bind": "127.0.0.1:19349",
+      "cors": true
+    },
+    "cvm": {
+      "repository": "soytec/napplet-services",
+      "entrypoint": "apps/cvm/src/index.ts",
+      "release": "0.1.0"
+    }
+  },
+  "stateSchemas": {
+    "catalogIndexSqlite": 1,
+    "communitySqlite": 1,
+    "blossomSqlite": 1,
+    "studioStateSqlite": 1,
+    "studioRequestsSqlite": 1,
+    "moderationPolicy": 1,
+    "publicCache": 2
+  }
+}

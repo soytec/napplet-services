@@ -1,6 +1,6 @@
 import { RelayPool } from 'applesauce-relay';
 import { take, takeUntil, takeWhile, timer } from 'rxjs';
-import { verifiedEvent, type SignedEvent } from '../../protocol/src';
+import { verifiedEvent, type SignedEvent } from '@soytec/protocol';
 
 /** Read-only, finite discovery: no signer, AUTH response, or EVENT publication. */
 export async function discoverNapplets(relays: string[], timeoutMs = 5000) {

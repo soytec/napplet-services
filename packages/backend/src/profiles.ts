@@ -7,8 +7,8 @@ import {
   profilePubkey,
   profileView,
   type ProfileView,
-} from '../../protocol/src/profile';
-import type { SignedEvent } from '../../protocol/src';
+} from '@soytec/protocol/profile';
+import type { SignedEvent } from '@soytec/protocol';
 import { blocked } from '../../moderation/src/policy';
 import { socialRelay, type SocialRelay } from './social-relay';
 import { catalogStatus, communityEntries } from './public-catalog';

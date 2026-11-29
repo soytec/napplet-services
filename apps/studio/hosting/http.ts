@@ -1,6 +1,6 @@
-import { MAX_ASSET_BYTES } from '../../../packages/assets/src';
-import { readBytes } from '../../../packages/client/src/bytes';
-import { DiagnosticError, diagnose } from '../../../packages/diagnostics/src';
+import { MAX_ASSET_BYTES } from '@soytec/creator/assets';
+import { readBytes } from '@soytec/runtime/bytes';
+import { DiagnosticError, diagnose } from '@soytec/protocol/diagnostics';
 import type { StudioStreamEvent } from '../types';
 import type { StudioSessions } from './sessions';
 import type { OwnerStudios } from './owners';

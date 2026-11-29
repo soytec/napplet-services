@@ -2,7 +2,7 @@ import { cp, chmod, mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { countPatches } from './relay-count-patches';
-import { DiagnosticError, ToolOutput, diagnose, formatDiagnostic } from '../packages/diagnostics/src';
+import { DiagnosticError, ToolOutput, diagnose, formatDiagnostic } from '@soytec/protocol/diagnostics';
 
 const root = resolve(import.meta.dir, '..');
 const cwd = resolve(root, 'services/relay');

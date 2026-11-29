@@ -1,4 +1,4 @@
-import { sha256, verifiedEvent } from '../../protocol/src';
+import { sha256, verifiedEvent } from '@soytec/protocol';
 import {
   actionSchema,
   effectiveAdmins,

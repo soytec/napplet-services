@@ -9,9 +9,9 @@ import {
   publishSource,
   sourceGit,
   type SourcePublication,
-} from '../packages/grasp/src/client';
-import { validateRelease, verifiedEvent, sha256 } from '../packages/protocol/src';
-import { readBounded } from '../packages/blossom/src/client';
+} from '@soytec/creator/grasp';
+import { validateRelease, verifiedEvent, sha256 } from '@soytec/protocol';
+import { readBounded } from '@soytec/creator/blossom/client';
 
 const root = resolve(import.meta.dir, '..');
 export const localGraspOrigin = 'http://127.0.0.1:8082';

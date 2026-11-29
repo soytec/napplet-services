@@ -7,7 +7,7 @@ import { cleanEnvironment } from './agent';
 import { run } from './process';
 
 test('local Studio uses checkout guidance and agent shell resolves the selected CLI, including literal arguments', async () => {
-  expect(studioSoyli(resolve('.'))).toEqual([process.execPath, resolve('apps/cli/src/index.ts')]);
+  expect(studioSoyli(resolve('.'))).toEqual(['soyli']);
   expect(studioSoyli(resolve('.'), '/selected/soyli')).toEqual(['/selected/soyli']);
   const root = await mkdtemp(join(tmpdir(), "studio tool's "));
   try {

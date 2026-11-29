@@ -3,7 +3,7 @@ import {
   studioChannel,
   studioTemplate,
   verifyStudioSignature,
-} from '../../packages/identity/src/studio-channel';
+} from '@soytec/creator/identity/studio-channel';
 
 /** Account material stays in the shell's vault/origin. Only templates and signatures cross. */
 export function connectShellSigner(shellOrigin: string, host: Window = window) {

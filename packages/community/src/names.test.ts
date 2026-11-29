@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
 import { CommunityStore } from './store';
-import { encodeAddress, sha256 } from '../../protocol/src';
+import { encodeAddress, sha256 } from '@soytec/protocol';
 import { namesResponse } from '../../backend/src/names-response';
 import { siteOrigin } from '../../backend/src/site-origin';
 test('signed names survive restarts, normalize relay hints and cannot be stolen or reassigned', async () => {

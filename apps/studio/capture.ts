@@ -1,10 +1,10 @@
 // Executed in a clean child environment. No inference or signing credentials.
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { inspectProject } from '../../packages/publish/src/project';
-import { checkPublication } from '../cli/src/publish-check';
-import { recordingSchema } from '../../packages/publish/src/config';
-import { diagnose, formatDiagnostic } from '../../packages/diagnostics/src';
+import { inspectProject } from '@soytec/creator/publish/project';
+import { checkPublication } from './publish-check';
+import { recordingSchema } from '@soytec/creator/publish/config';
+import { diagnose, formatDiagnostic } from '@soytec/protocol/diagnostics';
 
 try {
   const [root, pubkey, destination, video, portrait] = process.argv.slice(2);
@@ -21,6 +21,7 @@ try {
     portrait === 'true' ? { width: 360, height: 640 } : undefined,
   );
   await mkdir(destination, { recursive: true, mode: 0o700 });
+  if (!checked.preview) throw new Error('Preview capture did not return cover image bytes.');
   await writeFile(join(destination, 'cover.png'), checked.preview, { flag: 'wx' });
   if (checked.video) await writeFile(join(destination, 'clip.webm'), checked.video, { flag: 'wx' });
   console.log(

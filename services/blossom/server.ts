@@ -1,6 +1,6 @@
 import { blocked } from '../../packages/moderation/src/policy';
 import { BlobStore, type StoreLimits } from './store';
-import { UPLOAD_TIMEOUTS } from '../../packages/blossom/src/transfer';
+import { UPLOAD_TIMEOUTS } from '@soytec/creator/blossom/transfer';
 import {
   authorize,
   blossomOrigin,
@@ -9,7 +9,7 @@ import {
   HASH,
   MAX_BLOB_BYTES,
   mimeType,
-} from '../../packages/blossom/src/protocol';
+} from '@soytec/creator/blossom/protocol';
 
 export type BlossomConfig = {
   directory: string;

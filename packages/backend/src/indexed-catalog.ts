@@ -5,7 +5,7 @@ import {
   identityAddress,
   MAX_READ_ARTIFACT_BYTES,
   sha256,
-} from '../../protocol/src';
+} from '@soytec/protocol';
 import { IndexStore, indexedProjection } from './index-store';
 import type { Lookup } from './catalog';
 

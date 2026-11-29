@@ -3,8 +3,8 @@ import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
-import { ASSET_LOCK } from '../../../packages/assets/src';
-import { sha256 } from '../../../packages/protocol/src';
+import { ASSET_LOCK } from '@soytec/creator/assets';
+import { sha256 } from '@soytec/protocol';
 import { StudioSessions } from './sessions';
 import { HostedPreviews } from './previews';
 

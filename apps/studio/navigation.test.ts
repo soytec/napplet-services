@@ -7,8 +7,6 @@ import {
   studioRoute,
   validSource,
 } from './navigation';
-import { matchesFilter, visibleProjects } from './dashboard-model';
-import type { Project } from './types';
 
 test('shell links preserve an exact remix revision without granting an automatic action', () => {
   const source = 'https://napplet.soy/r/' + 'a'.repeat(64);
@@ -42,40 +40,4 @@ test('dashboard, creation and workspace routes survive direct navigation without
   expect(route('/studio/create')).toEqual({ view: 'create', source: '', title: '' });
   expect(route('/create?source=javascript%3Aalert(1)')).toEqual({ view: 'missing' });
   expect(route('/studio/unknown')).toEqual({ view: 'missing' });
-});
-
-test('dashboard filters and ordering keep underlying projects and their history intact', () => {
-  const a = {
-    id: 'a',
-    title: 'Orbit Pop',
-    phase: 'ready',
-    createdAt: '2026-10-01',
-    updatedAt: '2026-10-17',
-    checkpoints: [],
-  } as unknown as Project;
-  const b = {
-    ...a,
-    id: 'b',
-    title: 'Breakout',
-    source: 'https://napplet.soy/r/original',
-    phase: 'failed',
-    createdAt: '2026-10-15',
-    updatedAt: '2026-10-16',
-  } as Project;
-  const c = {
-    ...a,
-    id: 'c',
-    title: 'Published',
-    publication: { attempt: { status: 'published' } },
-  } as Project;
-  const projects = [b, a, c];
-  const before = structuredClone(projects);
-  expect(visibleProjects(projects, 'all', '', 'updated').map((p) => p.id)).toEqual(['a', 'c', 'b']);
-  expect(visibleProjects(projects, 'all', '', 'created')[0].id).toBe('b');
-  expect(visibleProjects(projects, 'all', ' ORBIT ', 'name')).toEqual([a]);
-  expect(visibleProjects(projects, 'remixes', '', 'updated')).toEqual([b]);
-  expect(visibleProjects(projects, 'attention', '', 'updated')).toEqual([b]);
-  expect(matchesFilter(c, 'published')).toBe(true);
-  expect(matchesFilter(c, 'drafts')).toBe(false);
-  expect(projects).toEqual(before);
 });

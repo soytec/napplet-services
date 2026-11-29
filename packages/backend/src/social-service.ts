@@ -1,8 +1,8 @@
 import type { Filter } from 'nostr-tools';
 import { ProfileService } from './profiles';
-import { profileView } from '../../protocol/src/profile';
-import { encodeAddress, verifiedEvent, type SignedEvent } from '../../protocol/src';
-import { validateManifest } from '../../protocol/src/manifest';
+import { profileView } from '@soytec/protocol/profile';
+import { encodeAddress, verifiedEvent, type SignedEvent } from '@soytec/protocol';
+import { validateManifest } from '@soytec/protocol/manifest';
 import {
   socialScope,
   oneTag,
@@ -12,7 +12,7 @@ import {
   validCommentLike,
   socialView,
   type SocialScope,
-} from '../../protocol/src/social';
+} from '@soytec/protocol/social';
 import { communityStore, CommunityError, type CommunityStore } from '../../community/src/store';
 import { blocked, manifestBlocked } from '../../moderation/src/policy';
 import { manifestResponse } from './manifest-response';

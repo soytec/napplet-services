@@ -7,7 +7,7 @@ import { Studio } from './studio';
 import { cleanEnvironment, openCodeAgent, type Agent } from './agent';
 import { workerConfig } from './worker-client';
 import { reportProcessGroups } from './process';
-import { diagnose, DiagnosticError } from '../../packages/diagnostics/src';
+import { diagnose, DiagnosticError } from '@soytec/protocol/diagnostics';
 
 if (!process.send) throw new Error('Studio worker requires its private IPC supervisor.');
 const send = (message: unknown) => {

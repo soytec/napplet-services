@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { decodeAddress, identityAddress } from '../../protocol/src';
+import { decodeAddress, identityAddress } from '@soytec/protocol';
 import { blocked } from '../../moderation/src/policy';
 import { communityStore, CommunityError, type CommunityStore } from '../../community/src/store';
 import {

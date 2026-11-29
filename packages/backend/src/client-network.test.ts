@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { browserRelayDefaults } from './client-network';
-import discoveryRelays from '../../nostr/discovery-relays.json';
+import discoveryRelays from '@soytec/runtime/nostr/discovery-relays.json';
 
 test('browser defaults use public relay hints rather than the indexer loopback address', () => {
   expect(

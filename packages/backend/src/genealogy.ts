@@ -1,7 +1,7 @@
 import { matchFilter, type Filter } from 'nostr-tools';
-import { encodeAddress, identityAddress, type SignedEvent } from '../../protocol/src';
-import { validateManifest } from '../../protocol/src/manifest';
-import { nappletAddressSchema } from '../../protocol/src/remix';
+import { encodeAddress, identityAddress, type SignedEvent } from '@soytec/protocol';
+import { validateManifest } from '@soytec/protocol/manifest';
+import { nappletAddressSchema } from '@soytec/protocol/remix';
 import { blocked, manifestBlocked } from '../../moderation/src/policy';
 import { manifestResponse } from './manifest-response';
 import { profileRelays } from './profiles';

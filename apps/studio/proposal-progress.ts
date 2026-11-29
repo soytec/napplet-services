@@ -1,4 +1,4 @@
-import type { ProposalStage } from '../../packages/collaboration/src/progress';
+import type { ProposalStage } from '@soytec/creator/collaboration/progress';
 
 export const proposalSteps = [
   'Check project',

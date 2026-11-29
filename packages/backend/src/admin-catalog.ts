@@ -1,8 +1,8 @@
 import type { IndexRow } from './index-store';
 import { indexStore } from './indexed-catalog';
 import { readUnmoderatedCatalog } from './public-catalog';
-import { verifiedEvent } from '../../protocol/src';
-import { profileEvent, profileView } from '../../protocol/src/profile';
+import { verifiedEvent } from '@soytec/protocol';
+import { profileEvent, profileView } from '@soytec/protocol/profile';
 import { normalizeTarget } from '../../moderation/src/targets';
 import type { AdminCatalog, AdminEntry } from '../../moderation/src/admin-model';
 import { communityStore } from '../../community/src/store';

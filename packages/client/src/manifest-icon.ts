@@ -1,14 +1,14 @@
-import type { SignedEvent } from '../../protocol/src';
-import { manifestIcon } from '../../protocol/src/manifest';
+import type { SignedEvent } from '@soytec/protocol';
+import { manifestIcon } from '@soytec/protocol/manifest';
 import {
   iconSources,
   verifyIconBytes,
   MAX_ICON_BYTES,
   MAX_ICON_PIXELS,
-} from '../../protocol/src/icon';
-import { downloadBytes } from './bytes';
-import { manifestScreenshotSources } from '../../protocol/src/presentation';
-import type { PresentationClaim } from '../../protocol/src/presentation';
+} from '@soytec/protocol/icon';
+import { downloadBytes } from '@soytec/runtime/bytes';
+import { manifestScreenshotSources } from '@soytec/protocol/presentation';
+import type { PresentationClaim } from '@soytec/protocol/presentation';
 
 const cache = new Map<string, { url: string | null; at: number; bytes: number }>();
 const pending = new Map<string, Promise<void>>();

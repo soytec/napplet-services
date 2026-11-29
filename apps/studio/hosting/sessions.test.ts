@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
-import { sha256 } from '../../../packages/protocol/src';
+import { sha256 } from '@soytec/protocol';
 import { StudioSessions } from './sessions';
 
 test('a shell NIP-98 signature binds a short-lived Bearer session to its owner and exact request', async () => {

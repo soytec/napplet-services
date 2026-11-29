@@ -11,13 +11,12 @@ import {
   requireRecordingPlan,
   listing,
 } from './publication';
-import { projectSchema } from '../../packages/publish/src/config';
+import { projectSchema } from '@soytec/creator/publish/config';
 import { cleanEnvironment } from './agent';
-import { sourceGit, sourceUrls } from '../../packages/grasp/src/client';
-import { sha256, verifiedEvent, type SignedEvent } from '../../packages/protocol/src';
-import { publishProject, type PublishOptions } from '../../packages/publish/src';
-import { checkPublication } from '../cli/src/publish-check';
-import { ProtocolClient } from '../../packages/client/src/nostr';
+import { sourceGit, sourceUrls } from '@soytec/creator/grasp';
+import { sha256, verifiedEvent, type SignedEvent } from '@soytec/protocol';
+import { publishProject, type PublishOptions } from '@soytec/creator/publish';
+import { checkPublication } from './publish-check';
 import { releaseBaseline } from './release-baseline';
 import type { Project } from './types';
 
@@ -105,7 +104,7 @@ async function fixture() {
   };
   const dependencies: NonNullable<PublishOptions['dependencies']> = {
     // Keep proposal reconciliation local, just like this fixture's other relay reads.
-    proposalClient: Object.assign(new ProtocolClient(() => []), { query: async () => [] }),
+    readProposals: async () => [],
     relays: {
       latest: async (_url, author, d, kind) =>
         events

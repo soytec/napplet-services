@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { openCodeAgent, cleanEnvironment } from './agent';
-import { diagnose, formatDiagnostic } from '../../packages/diagnostics/src';
+import { diagnose, formatDiagnostic } from '@soytec/protocol/diagnostics';
 
 test('real agent process preserves a structured provider failure without exposing its JSONL stream or credential', async () => {
   const root = await mkdtemp(join(tmpdir(), 'studio-agent-error-'));

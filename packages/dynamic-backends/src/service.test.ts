@@ -3,7 +3,7 @@ import { generateSecretKey, getPublicKey, finalizeEvent } from 'nostr-tools';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { encodeAddress } from '../../protocol/src';
+import { encodeAddress } from '@soytec/protocol';
 import { DynamicBackends } from './service';
 import { authorizationTemplate, PROFILE, type Source } from './contracts';
 import { compileHandler, executeHandler, type RuntimeContext } from './runtime';

@@ -4,17 +4,17 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
-import { sha256 } from '../../protocol/src';
-import { validateManifest } from '../../protocol/src/manifest';
+import { sha256 } from '@soytec/protocol';
+import { validateManifest } from '@soytec/protocol/manifest';
 import {
   MANIFEST_PRESENTATION_PROFILE,
   manifestScreenshotSources,
   manifestScreenshots,
   manifestVideoSources,
-} from '../../protocol/src/presentation';
-import { validatedPreview } from '../../protocol/src/preview';
-import { validatedVideo } from '../../protocol/src/preview-video';
-import { linkedMedia } from '../../protocol/src/linked-media';
+} from '@soytec/protocol/presentation';
+import { validatedPreview } from '@soytec/protocol/preview';
+import { validatedVideo } from '@soytec/protocol/preview-video';
+import { linkedMedia } from '@soytec/protocol/linked-media';
 import { shareMedia } from '../../client/src/share-note';
 import { indexPreviewImages, cachedPreviewBytes } from './preview-images';
 import { indexPreviewVideos, cachedVideoBytes } from './preview-videos';

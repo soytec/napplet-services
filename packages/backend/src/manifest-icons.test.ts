@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { finalizeEvent } from 'nostr-tools';
 import sharp from 'sharp';
-import { sha256 } from '../../protocol/src';
-import { iconSources } from '../../protocol/src/icon';
-import { validatedPreview } from '../../protocol/src/preview';
+import { sha256 } from '@soytec/protocol';
+import { iconSources } from '@soytec/protocol/icon';
+import { validatedPreview } from '@soytec/protocol/preview';
 import { indexPreviewImages, cachedPreviewBytes } from './preview-images';
 import { publicNapplet, publicPoster } from './public-model';
 

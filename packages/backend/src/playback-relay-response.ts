@@ -1,7 +1,7 @@
 import { Subscription } from 'rxjs';
 import { z } from 'zod';
-import { playbackFilters } from '../../nostr/src/playback';
-import { readRelayUrl } from '../../nostr/src/relay-policy';
+import { playbackFilters } from '@soytec/runtime/nostr/playback';
+import { readRelayUrl } from '@soytec/runtime/nostr/relay-policy';
 import { openPlaybackRelay } from './relay-tunnel';
 
 const schema = z

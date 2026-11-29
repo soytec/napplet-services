@@ -1,7 +1,7 @@
 import { RelayPool, type RelayOptions } from 'applesauce-relay';
 import { take, takeUntil, takeWhile, timer } from 'rxjs';
 import { matchFilters, type Filter } from 'nostr-tools';
-import { verifiedEvent, type SignedEvent } from '../../protocol/src';
+import { verifiedEvent, type SignedEvent } from '@soytec/protocol';
 import { PreviewWebSocket, previewRelayUrl } from './preview-relay';
 import { CommunityError } from '../../community/src/store';
 export interface SocialRelay {

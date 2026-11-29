@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.cache/
+.env
+.env.*
+!.env.example
+.local/
+test-results/
+.DS_Store
+
+# Local planning is private until explicitly published.
+/AGENDA.md
+output/

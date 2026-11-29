@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { sha256, type SignedEvent } from '../../protocol/src';
-import { validateManifest } from '../../protocol/src/manifest';
-import { sourceArchive } from '../../remix/src/archive';
+import { sha256, type SignedEvent } from '@soytec/protocol';
+import { validateManifest } from '@soytec/protocol/manifest';
+import { sourceArchive } from '@soytec/creator/remix/archive';
 import { blocked, manifestBlocked } from '../../moderation/src/policy';
 import { artifact, resolveNapplet } from './catalog';
 import { readPublicCatalog, resolvePublicNapplet } from './public-catalog';

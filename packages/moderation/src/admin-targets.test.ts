@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { nip19 } from 'nostr-tools';
-import { adminTarget, targetChoices } from '../../../apps/web/src/lib/admin-targets';
+import { adminTarget, targetChoices } from './admin-targets';
 import type { AdminState } from './admin-model';
 
 const pubkey = 'ab'.repeat(32),

@@ -1,6 +1,6 @@
 import { nip19 } from 'nostr-tools';
-import { normalizeTarget, type RuleType } from '../../../../packages/moderation/src/targets';
-import type { AdminState } from '../../../../packages/moderation/src/admin-model';
+import { normalizeTarget, type RuleType } from './targets';
+import type { AdminState } from './admin-model';
 
 export type Entity = RuleType | 'admin' | 'backend';
 export type TargetChoice = { target: string; label: string; search: string };

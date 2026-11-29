@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { DiagnosticError } from '../../../packages/diagnostics/src';
-import { standaloneProject } from '../../cli/src/standalone-project';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
+import { standaloneProject } from '@soytec/creator/standalone-project';
 
 const groups = ['dependencies', 'devDependencies', 'optionalDependencies', 'overrides'] as const;
 type Manifest = Record<string, any>;

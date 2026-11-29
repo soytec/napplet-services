@@ -1,13 +1,13 @@
-import { linkedMedia } from '../../protocol/src/linked-media';
-import { sourceArchiveReference } from '../../protocol/src/source-archive';
-import { manifestScreenshotSources } from '../../protocol/src/presentation';
-import type { SignedEvent } from '../../protocol/src';
-import { descriptorImages, validatedPreview, type CachedPreview } from '../../protocol/src/preview';
+import { linkedMedia } from '@soytec/protocol/linked-media';
+import { sourceArchiveReference } from '@soytec/protocol/source-archive';
+import { manifestScreenshotSources } from '@soytec/protocol/presentation';
+import type { SignedEvent } from '@soytec/protocol';
+import { descriptorImages, validatedPreview, type CachedPreview } from '@soytec/protocol/preview';
 import {
   descriptorVideos,
   validatedVideo,
   type CachedVideo,
-} from '../../protocol/src/preview-video';
+} from '@soytec/protocol/preview-video';
 
 export type DetailAsset = {
   kind: 'image' | 'video' | 'source';

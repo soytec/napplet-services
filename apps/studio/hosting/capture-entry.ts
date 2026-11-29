@@ -1,8 +1,8 @@
 // Compiled with the same embedded sandbox assets and browser driver as soyLI.
 import { mkdir, writeFile } from 'node:fs/promises';
-import { checkPublication } from '../../cli/src/publish-check';
-import { recordingSchema } from '../../../packages/publish/src/config';
-import { diagnose, formatDiagnostic } from '../../../packages/diagnostics/src';
+import { checkPublication } from '../publish-check';
+import { recordingSchema } from '@soytec/creator/publish/config';
+import { diagnose, formatDiagnostic } from '@soytec/protocol/diagnostics';
 
 try {
   const { files, context } = await Bun.file('/input/input.json').json();

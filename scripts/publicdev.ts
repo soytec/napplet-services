@@ -6,14 +6,14 @@ import {
   verifiedEvent,
   sha256,
   MAX_ARTIFACT_BYTES,
-} from '../packages/protocol/src';
-import { manifestIdentity, validateManifest } from '../packages/protocol/src/manifest';
+} from '@soytec/protocol';
+import { manifestIdentity, validateManifest } from '@soytec/protocol/manifest';
 import { discoverNapplets } from '../packages/nostr/src/discovery';
 import { downloadArtifact } from '../packages/backend/src/blossom';
 import { discoverPreviewMetadata } from '../packages/backend/src/preview-discovery';
 import { indexPreviewImages, prunePreviewImages } from '../packages/backend/src/preview-images';
-import { PREVIEW_PROFILE } from '../packages/protocol/src/preview';
-import { missingDomains, RUNTIME_PROFILE } from '../packages/runtime/src/capabilities';
+import { PREVIEW_PROFILE } from '@soytec/protocol/preview';
+import { missingDomains, RUNTIME_PROFILE } from '@soytec/runtime/capabilities';
 import {
   DEFAULT_PUBLIC_RELAYS,
   PUBLIC_CACHE_TTL,

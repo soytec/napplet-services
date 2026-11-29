@@ -1,6 +1,6 @@
-import type { SignedEvent } from '../../protocol/src';
-import { linkedMedia } from '../../protocol/src/linked-media';
-import { normalizeTopic } from '../../protocol/src/topics';
+import type { SignedEvent } from '@soytec/protocol';
+import { linkedMedia } from '@soytec/protocol/linked-media';
+import { normalizeTopic } from '@soytec/protocol/topics';
 
 export type ShareMedia = { url: string; type: 'video' | 'image'; hash?: string };
 export type ShareNoteSource = {

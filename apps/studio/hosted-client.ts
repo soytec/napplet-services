@@ -1,5 +1,5 @@
 import type { EventTemplate, NostrEvent } from 'nostr-tools';
-import { sha256 } from '../../packages/protocol/src/artifact';
+import { sha256 } from '@soytec/protocol/artifact';
 import type { StudioClient } from './local-client';
 import type { StudioStreamEvent } from './types';
 

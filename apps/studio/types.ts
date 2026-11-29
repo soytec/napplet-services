@@ -1,5 +1,5 @@
 import type { ConnectionState } from './connections-model';
-import type { Diagnostic } from '../../packages/diagnostics/src';
+import type { Diagnostic } from '@soytec/protocol/diagnostics';
 import type { ProposalState } from './proposal';
 import type { PublicationState } from './publication';
 import type { StudioJob } from './store';

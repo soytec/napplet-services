@@ -11,8 +11,8 @@ import {
   mergeProfile,
   profilePubkey,
   profileView,
-} from '../../protocol/src/profile';
-import type { SignedEvent } from '../../protocol/src';
+} from '@soytec/protocol/profile';
+import type { SignedEvent } from '@soytec/protocol';
 import { initializePolicy, updatePolicy } from '../../moderation/src/policy';
 
 const key = new Uint8Array(32);

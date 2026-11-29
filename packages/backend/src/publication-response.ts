@@ -1,6 +1,6 @@
 import { manifestBlocked } from '../../moderation/src/policy';
-import { decodeAddress, identityAddress, verifiedEvent } from '../../protocol/src';
-import { validateManifest, validateRelease } from '../../protocol/src/manifest';
+import { decodeAddress, identityAddress, verifiedEvent } from '@soytec/protocol';
+import { validateManifest, validateRelease } from '@soytec/protocol/manifest';
 import { indexedLookup, indexedArtifact, indexHealth, indexStore } from './indexed-catalog';
 
 /** Pure projection lookup: no request can trigger relay access, downloads, or execution. */

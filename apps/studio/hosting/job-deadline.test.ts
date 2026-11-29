@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { run } from '../process';
 import { withJobDeadline } from './job-deadline';
 import { ContainerJobs, recoveryTimeoutMs } from './container';
-import { diagnose, formatDiagnostic } from '../../../packages/diagnostics/src';
+import { diagnose, formatDiagnostic } from '@soytec/protocol/diagnostics';
 
 test('the controller budget reaches execution and preserves a typed timeout after recovery', async () => {
   const jobs = new ContainerJobs('sha256:' + 'a'.repeat(64), async (args, options) => {

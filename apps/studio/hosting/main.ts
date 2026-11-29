@@ -10,7 +10,7 @@ import { StudioQueue } from './queue';
 import { isolatedStudio } from './studio';
 import { studioHttp } from './http';
 import { studioCapacity } from './capacity';
-import { diagnose, formatDiagnostic } from '../../../packages/diagnostics/src';
+import { diagnose, formatDiagnostic } from '@soytec/protocol/diagnostics';
 
 const configSchema = z
   .object({

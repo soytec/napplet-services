@@ -1,17 +1,17 @@
 import { z } from 'zod';
-import { collaborationContext, propose } from '../../packages/collaboration/src/service';
-import { readRepository, tag } from '../../packages/collaboration/src/protocol';
-import { committedSource, inspectHistory } from '../../packages/publish/src/git-source';
-import { inspectProject, regularFile } from '../../packages/publish/src/project';
-import { projectSchema } from '../../packages/publish/src/config';
-import { readBinding } from '../../packages/publish/src/binding';
-import { sourceGit } from '../../packages/grasp/src/client';
-import { DiagnosticError, type Diagnostic } from '../../packages/diagnostics/src';
-import { prepareSharingIdentity } from '../cli/src/share-project';
-import { checkPublication } from '../cli/src/publish-check';
-import type { PublishOptions } from '../../packages/publish/src';
-import type { Network } from '../../packages/identity/src/signer';
-import type { ProposalProgress } from '../../packages/collaboration/src/progress';
+import { collaborationContext, propose } from '@soytec/creator/collaboration';
+import { readRepository, tag } from '@soytec/creator/collaboration/protocol';
+import { committedSource, inspectHistory } from '@soytec/creator/publish/git-source';
+import { inspectProject, regularFile } from '@soytec/creator/publish/project';
+import { projectSchema } from '@soytec/creator/publish/config';
+import { readBinding } from '@soytec/creator/publish/binding';
+import { sourceGit } from '@soytec/creator/grasp';
+import { DiagnosticError, type Diagnostic } from '@soytec/protocol/diagnostics';
+import { prepareSharingIdentity } from './sharing-identity';
+import { checkPublication } from './publish-check';
+import type { PublishOptions } from '@soytec/creator/publish';
+import type { Network } from '@soytec/creator/identity/signer';
+import type { ProposalProgress } from '@soytec/creator/collaboration/progress';
 import type { ProposalProgressState } from './proposal-progress';
 
 export const proposalInput = z.object({ description: z.string().trim().min(1).max(8000) }).strict();
@@ -84,37 +84,33 @@ export async function prepareProposal(
       },
     },
   });
-  try {
-    const repo = await readRepository(context.client, context.binding!.upstream!.address);
-    const base = await sourceGit(root, ['merge-base', context.binding!.upstream!.commit, commit]);
-    if (base === commit)
-      throw new DiagnosticError('STUDIO_NO_CHANGES', 'There are no changes to propose.');
-    signal.throwIfAborted();
-    if (
-      (await committedSource(root)) !== commit ||
-      (await inspectProject(root, network, pubkey)).fingerprint !== inspected.fingerprint
-    )
-      throw new DiagnosticError(
-        'REVIEW_CHANGED',
-        'The project changed while preparing its proposal.',
-      );
-    return {
-      id: crypto.randomUUID(),
-      pubkey,
-      description,
-      commit,
-      base,
-      fingerprint: inspected.fingerprint,
-      artifactHash: inspected.plan.artifactHash,
-      repository: repo.address,
-      name: tag(repo.event, 'name') ?? repo.identifier,
-      clones: repo.clones,
-      relays: repo.relays,
-      preparedAt: new Date().toISOString(),
-    };
-  } finally {
-    context.client.close();
-  }
+  const repo = await readRepository(context.nostr, context.binding!.upstream!.address);
+  const base = await sourceGit(root, ['merge-base', context.binding!.upstream!.commit, commit]);
+  if (base === commit)
+    throw new DiagnosticError('STUDIO_NO_CHANGES', 'There are no changes to propose.');
+  signal.throwIfAborted();
+  if (
+    (await committedSource(root)) !== commit ||
+    (await inspectProject(root, network, pubkey)).fingerprint !== inspected.fingerprint
+  )
+    throw new DiagnosticError(
+      'REVIEW_CHANGED',
+      'The project changed while preparing its proposal.',
+    );
+  return {
+    id: crypto.randomUUID(),
+    pubkey,
+    description,
+    commit,
+    base,
+    fingerprint: inspected.fingerprint,
+    artifactHash: inspected.plan.artifactHash,
+    repository: repo.address,
+    name: tag(repo.event, 'name') ?? repo.identifier,
+    clones: repo.clones,
+    relays: repo.relays,
+    preparedAt: new Date().toISOString(),
+  };
 }
 
 export async function proposeReviewed(

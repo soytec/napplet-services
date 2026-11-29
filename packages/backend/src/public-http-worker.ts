@@ -1,5 +1,5 @@
 import { fetchPublicBytesNative } from './blossom';
-import { diagnose, formatDiagnostic } from '../../diagnostics/src';
+import { diagnose, formatDiagnostic } from '@soytec/protocol/diagnostics';
 
 try {
   const chunks: Buffer[] = [];

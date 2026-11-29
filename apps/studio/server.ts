@@ -1,6 +1,6 @@
-import { MAX_ASSET_BYTES } from '../../packages/assets/src';
-import { readBytes } from '../../packages/client/src/bytes';
-import { diagnose, formatDiagnostic } from '../../packages/diagnostics/src';
+import { MAX_ASSET_BYTES } from '@soytec/creator/assets';
+import { readBytes } from '@soytec/runtime/bytes';
+import { diagnose, formatDiagnostic } from '@soytec/protocol/diagnostics';
 import type { StudioSurface } from './surface';
 import { dispatchStudio } from './dispatch';
 import { localHost, studioRoute } from './navigation';

@@ -1,5 +1,5 @@
 import type { ContainerJobs } from './container';
-import { DiagnosticError } from '../../../packages/diagnostics/src';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
 
 /** FIFO admission for the VPS's single isolated worker. Waiting never starts inference. */
 export class StudioQueue {

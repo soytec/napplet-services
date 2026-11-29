@@ -1,10 +1,10 @@
 import { bech32 } from '@scure/base';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { sha256 as hashBytes } from '@noble/hashes/sha2.js';
-import { sha256, verifiedEvent, type SignedEvent } from '../../protocol/src';
-import { inspectInvoice } from '../../protocol/src/invoice';
-import { oneTag, targetManifest, type SocialScope } from '../../protocol/src/social';
-import { downloadBytes, resourceUrl as publicResourceUrl } from './bytes';
+import { sha256, verifiedEvent, type SignedEvent } from '@soytec/protocol';
+import { inspectInvoice } from '@soytec/protocol/invoice';
+import { oneTag, targetManifest, type SocialScope } from '@soytec/protocol/social';
+import { downloadBytes, resourceUrl as publicResourceUrl } from '@soytec/runtime/bytes';
 class CommunityError extends Error {
   constructor(
     message: string,

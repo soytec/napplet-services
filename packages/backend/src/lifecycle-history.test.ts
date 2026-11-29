@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { finalizeEvent } from 'nostr-tools';
-import { encodeAddress } from '../../protocol/src';
+import { encodeAddress } from '@soytec/protocol';
 import { IndexStore } from './index-store';
 import { indexStore } from './indexed-catalog';
 import { lifecycleHistoryResponse } from './lifecycle-history';

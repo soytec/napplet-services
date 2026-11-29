@@ -7,7 +7,7 @@ import {
   encodeAddress,
   identityAddress,
   type SignedEvent,
-} from '../../protocol/src';
+} from '@soytec/protocol';
 
 export class CommunityError extends Error {
   constructor(

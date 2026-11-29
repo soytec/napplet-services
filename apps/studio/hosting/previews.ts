@@ -1,11 +1,11 @@
 import { resolve } from 'node:path';
 import { z } from 'zod';
-import { MAX_READ_ARTIFACT_BYTES, sha256 } from '../../../packages/protocol/src/artifact';
-import { builtRequirements } from '../../../packages/publish/src/artifact';
-import { regularFile } from '../../../packages/publish/src/project';
-import { assetBytes, readAssets } from '../../../packages/assets/src';
-import { relatedAssetHtml } from '../../../packages/assets/src/related';
-import { DiagnosticError } from '../../../packages/diagnostics/src';
+import { MAX_READ_ARTIFACT_BYTES, sha256 } from '@soytec/protocol/artifact';
+import { builtRequirements } from '@soytec/creator/publish/artifact';
+import { regularFile } from '@soytec/creator/publish/project';
+import { assetBytes, readAssets } from '@soytec/creator/assets';
+import { relatedAssetHtml } from '@soytec/creator/assets/related';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
 import { draftPreviewRevisionSchema, type DraftPreviewRevision } from '../preview-contract';
 import type { StudioSessions } from './sessions';
 

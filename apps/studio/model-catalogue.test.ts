@@ -332,7 +332,7 @@ test('DeepSeek and OpenRouter image metadata survives discovery and saved model 
     })
   ).connections[0];
   const { inferenceCapabilities } =
-    await import('../../packages/runtime/src/inference-capabilities');
+    await import('@soytec/runtime/inference-capabilities');
   const resolved = connections.resolve(selected.id + ':' + selected.revision)!;
   expect(inferenceCapabilities(resolved).images).toBe(true);
   expect(connections.resolve(current.id + ':' + current.revision)).toBeUndefined();

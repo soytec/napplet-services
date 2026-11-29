@@ -1,5 +1,5 @@
 import type { EventTemplate, NostrEvent } from 'nostr-tools';
-import { studioTemplate, verifyStudioSignature } from '../../packages/identity/src/studio-channel';
+import { studioTemplate, verifyStudioSignature } from '@soytec/creator/identity/studio-channel';
 
 export type PublicationAccount = {
   pubkey: string | null;

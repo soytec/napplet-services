@@ -1,6 +1,6 @@
 import { realpath, readFile } from 'node:fs/promises';
 import { dirname, join, relative, isAbsolute } from 'node:path';
-import { standaloneProject } from '../cli/src/standalone-project';
+import { standaloneProject } from '@soytec/creator/standalone-project';
 
 /** Resolve pnpm links once instead of making every agent rediscover package layout. */
 export async function workspaceMap(root: string): Promise<string> {

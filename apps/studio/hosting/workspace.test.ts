@@ -2,7 +2,7 @@ import { test, expect } from 'bun:test';
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, lstat, readlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { sourceGit } from '../../../packages/grasp/src/client';
+import { sourceGit } from '@soytec/creator/grasp';
 import { jobPath } from './container';
 import { linkToolchainNodeModules } from './job-entry';
 import { workspaceFiles, applyWorkspace } from './workspace';

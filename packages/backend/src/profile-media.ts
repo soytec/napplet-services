@@ -1,4 +1,4 @@
-import { profilePubkey, profileView } from '../../protocol/src/profile';
+import { profilePubkey, profileView } from '@soytec/protocol/profile';
 import { CommunityError } from '../../community/src/store';
 import { profileRelays, profileService } from './profiles';
 import { fetchPublicBytes } from './blossom';

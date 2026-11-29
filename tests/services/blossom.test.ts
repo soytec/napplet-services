@@ -5,9 +5,9 @@ import { join } from 'node:path';
 import { PrivateKeySigner } from 'applesauce-signers/signers/private-key-signer';
 import type { EventTemplate } from 'nostr-tools';
 import { createBlossom, type BlossomConfig } from '../../services/blossom/server';
-import { blossomAuthorization, uploadBlob } from '../../packages/blossom/src/client';
-import { blossomOrigin, type BlobDescriptor } from '../../packages/blossom/src/protocol';
-import { sha256 } from '../../packages/protocol/src';
+import { blossomAuthorization, uploadBlob } from '@soytec/creator/blossom/client';
+import { blossomOrigin, type BlobDescriptor } from '@soytec/creator/blossom/protocol';
+import { sha256 } from '@soytec/protocol';
 import { initializePolicy, readPolicy, updatePolicy } from '../../packages/moderation/src/policy';
 
 let service: Awaited<ReturnType<typeof createBlossom>>;

@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
-import { sha256 } from '../../../packages/protocol/src';
+import { sha256 } from '@soytec/protocol';
 import type { StudioSurface } from '../surface';
 import type { StudioState, StudioStreamEvent } from '../types';
 import { hostedStudioClient } from '../hosted-client';

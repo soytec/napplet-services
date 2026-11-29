@@ -1,30 +1,29 @@
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { ProtocolClient } from '../../packages/client/src/nostr';
 import {
   readProposals,
   readRepository,
   readRepositoryState,
   repositoryRef,
   tag,
-} from '../../packages/collaboration/src/protocol';
-import { cloneRevision } from '../../packages/collaboration/src/git';
+} from '@soytec/creator/collaboration/protocol';
+import { cloneRevision } from '@soytec/creator/collaboration/git';
 import {
   collaborationContext,
   proposalAction,
   pushSource,
-} from '../../packages/collaboration/src/service';
-import { sourceGit } from '../../packages/grasp/src/client';
-import { validateManifest } from '../../packages/protocol/src/manifest';
-import { type SignedEvent, verifiedEvent } from '../../packages/protocol/src';
-import { defaultTargets, projectSchema, type Targets } from '../../packages/publish/src/config';
-import { writeBinding } from '../../packages/publish/src/binding';
-import { committedSource } from '../../packages/publish/src/git-source';
-import { inspectProject } from '../../packages/publish/src/project';
-import { DiagnosticError } from '../../packages/diagnostics/src';
-import type { PublishOptions } from '../../packages/publish/src';
-import type { Network } from '../../packages/identity/src/signer';
+} from '@soytec/creator/collaboration';
+import { sourceGit } from '@soytec/creator/grasp';
+import { validateManifest } from '@soytec/protocol/manifest';
+import { type SignedEvent, verifiedEvent } from '@soytec/protocol';
+import { defaultTargets, projectSchema, type Targets } from '@soytec/creator/publish/config';
+import { writeBinding } from '@soytec/creator/publish/binding';
+import { committedSource } from '@soytec/creator/publish/git-source';
+import { inspectProject } from '@soytec/creator/publish/project';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
+import type { PublishOptions } from '@soytec/creator/publish';
+import type { Network } from '@soytec/creator/identity/signer';
 
 export const mergeInput = z
   .object({
@@ -93,22 +92,20 @@ export async function prepareMerge(
   const source = tag(manifest, 'source');
   if (!source?.startsWith('nostr://'))
     throw refuse('This napplet has no NIP-34 source repository.');
-  const client = new ProtocolClient(() => [
-    defaults.relay,
-    defaults.grasp.replace(/^http/, 'ws') + '/',
-    ...defaults.mirrors,
-  ]);
-  try {
-    await progress(
-      'Checking the original author, repository authority and latest proposal revision.',
-    );
-    const repository = await readRepository(client, source);
-    const { state, authors } = await readRepositoryState(client, repository);
-    if (!authors.includes(pubkey) || !state)
-      throw refuse('Your account cannot update this repository’s signed state.');
-    const proposal = (await readProposals(client, repository, input.proposal)).find(
-      (p) => p.root.id === input.proposal,
-    );
+  const nostr = {
+    relays: [defaults.relay, defaults.grasp.replace(/^http/, 'ws') + '/', ...defaults.mirrors],
+    signal,
+  };
+  await progress(
+    'Checking the original author, repository authority and latest proposal revision.',
+  );
+  const repository = await readRepository(nostr, source);
+  const { state, authors } = await readRepositoryState(nostr, repository);
+  if (!authors.includes(pubkey) || !state)
+    throw refuse('Your account cannot update this repository’s signed state.');
+  const proposal = (await readProposals(nostr, repository, input.proposal)).find(
+    (p) => p.root.id === input.proposal,
+  );
     if (
       !proposal ||
       proposal.revision.id !== input.revision ||
@@ -180,11 +177,8 @@ export async function prepareMerge(
       state: state.id,
       head: proposal.head,
       candidate: await sourceGit(root, ['rev-parse', 'HEAD']),
-      manifest,
-    };
-  } finally {
-    client.close();
-  }
+    manifest,
+  };
 }
 
 /** Review runtime code without treating inherited listing media as a new release.
@@ -229,47 +223,43 @@ export async function submitMerge(
   )
     throw refuse('The source or build changed after this merge was reviewed.');
   const context = await collaborationContext({ directory: root, network, accounts, signal });
-  try {
-    await progress('Rechecking the reviewed source, proposal revision and upstream branch.');
-    const repository = await readRepository(context.client, review.repository);
-    const proposal = (await readProposals(context.client, repository, review.proposal)).find(
-      (p) => p.root.id === review.proposal,
-    );
-    const { state, authors } = await readRepositoryState(context.client, repository);
-    if (!state || !authors.includes(review.pubkey)) throw refuse('Repository authority changed.');
-    const remoteHead = tag(state, `refs/heads/${review.branch}`);
-    if (state.id !== review.state && remoteHead !== review.commit)
-      throw refuse('The target branch advanced. Prepare a new merge review.');
-    if (
-      !proposal ||
-      proposal.revision.id !== review.revision ||
-      proposal.head !== review.head ||
-      (!['open', 'draft'].includes(proposal.status) &&
-        !(proposal.status === 'merged' && remoteHead === review.commit))
-    )
-      throw refuse('The proposal changed after review.');
-    if (repositoryRef(tag(review.manifest, 'source')!).address !== repository.address)
-      throw refuse('The source repository changed.');
-    signal.throwIfAborted();
-    await progress(
-      'Approve the repository update and merge status in your selected signer. Sharing the reviewed Git revision.',
-    );
-    return await pushSource({
-      directory: root,
-      network,
-      accounts,
-      resumeCompleted: true,
-      expectedCommit: review.commit,
-      signal,
-      checkpoint: async (stage) => {
-        await progress(
-          stage === 'git'
-            ? 'The source branch is available. Publishing and verifying the proposal’s merged status.'
-            : 'The merged status is confirmed.',
-        );
-      },
-    });
-  } finally {
-    context.client.close();
-  }
+  await progress('Rechecking the reviewed source, proposal revision and upstream branch.');
+  const repository = await readRepository(context.nostr, review.repository);
+  const proposal = (await readProposals(context.nostr, repository, review.proposal)).find(
+    (p) => p.root.id === review.proposal,
+  );
+  const { state, authors } = await readRepositoryState(context.nostr, repository);
+  if (!state || !authors.includes(review.pubkey)) throw refuse('Repository authority changed.');
+  const remoteHead = tag(state, `refs/heads/${review.branch}`);
+  if (state.id !== review.state && remoteHead !== review.commit)
+    throw refuse('The target branch advanced. Prepare a new merge review.');
+  if (
+    !proposal ||
+    proposal.revision.id !== review.revision ||
+    proposal.head !== review.head ||
+    (!['open', 'draft'].includes(proposal.status) &&
+      !(proposal.status === 'merged' && remoteHead === review.commit))
+  )
+    throw refuse('The proposal changed after review.');
+  if (repositoryRef(tag(review.manifest, 'source')!).address !== repository.address)
+    throw refuse('The source repository changed.');
+  signal.throwIfAborted();
+  await progress(
+    'Approve the repository update and merge status in your selected signer. Sharing the reviewed Git revision.',
+  );
+  return await pushSource({
+    directory: root,
+    network,
+    accounts,
+    resumeCompleted: true,
+    expectedCommit: review.commit,
+    signal,
+    checkpoint: async (stage) => {
+      await progress(
+        stage === 'git'
+          ? 'The source branch is available. Publishing and verifying the proposal’s merged status.'
+          : 'The merged status is confirmed.',
+      );
+    },
+  });
 }

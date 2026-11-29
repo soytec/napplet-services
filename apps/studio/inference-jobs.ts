@@ -3,9 +3,9 @@ import {
   generationSchema,
   checkCapabilities,
   type Generation,
-} from '../../packages/runtime/src/llm-contract';
-import { inferenceCapabilities } from '../../packages/runtime/src/inference-capabilities';
-import { infer } from '../../packages/runtime/src/inference-provider';
+} from '@soytec/runtime/llm-contract';
+import { inferenceCapabilities } from '@soytec/runtime/inference-capabilities';
+import { infer } from '@soytec/runtime/inference-provider';
 import type { Connections } from './connections';
 
 /** Short control calls; private inputs stay in this account's credential-owning process. */

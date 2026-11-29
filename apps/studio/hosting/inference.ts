@@ -1,7 +1,7 @@
 import { chmod } from 'node:fs/promises';
 import { providers, type ConnectionInput } from '../connections-model';
-import { readBytes } from '../../../packages/client/src/bytes';
-import { DiagnosticError } from '../../../packages/diagnostics/src';
+import { readBytes } from '@soytec/runtime/bytes';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
 
 export const inferenceLimits = {
   requestBytes: 2 * 1024 * 1024,

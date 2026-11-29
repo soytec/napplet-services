@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { PrivateKeySigner } from '@contextvm/sdk/signer';
 import { SimplePool, verifyEvent } from 'nostr-tools';
 import { buildRelay } from '../../scripts/relay';
-import { startBackend } from '../../packages/multiplayer/src/service';
-import { CvmConnection } from '../../packages/multiplayer/src/client';
+import { startBackend } from '@soytec/creator/multiplayer/service';
+import { CvmConnection } from '@soytec/runtime/multiplayer/client';
 
 test('public CVM client reaches the same Khatru relay through its private service ingress', async () => {
   const root = await mkdtemp(join(tmpdir(), 'soy-cvm-relay-'));

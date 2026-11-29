@@ -1,5 +1,5 @@
-import { DiagnosticError } from '../../packages/diagnostics/src';
-import { readBytes } from '../../packages/client/src/bytes';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
+import { readBytes } from '@soytec/runtime/bytes';
 import type { InferenceModel, ModelCatalogue, ModelCatalogueInput } from './connections-model';
 
 export const modelIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._:/@+-]*$/;

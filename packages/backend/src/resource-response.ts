@@ -1,9 +1,9 @@
 import { blocked } from '../../moderation/src/policy';
 import { z } from 'zod';
 import { fetchPublicBytes, fetchPublicBlob, publicResourceUrl } from './blossom';
-import { sha256 } from '../../protocol/src/artifact';
-import { MAX_RESOURCE_BYTES } from '../../client/src/resource-limits';
-import { readBytes } from '../../client/src/bytes';
+import { sha256 } from '@soytec/protocol/artifact';
+import { MAX_RESOURCE_BYTES } from '@soytec/runtime/resource-limits';
+import { readBytes } from '@soytec/runtime/bytes';
 
 export const resourceInput = z
   .object({
@@ -13,8 +13,8 @@ export const resourceInput = z
   })
   .strict();
 
-import { resourceMime } from '../../client/src/resource-mime';
-export { resourceMime } from '../../client/src/resource-mime';
+import { resourceMime } from '@soytec/runtime/resource-mime';
+export { resourceMime } from '@soytec/runtime/resource-mime';
 
 export async function resolveResource(
   input: { url: string; servers?: string[] },

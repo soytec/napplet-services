@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { appReferences } from '../../protocol/src/preview';
-import { verifiedEvent, type SignedEvent } from '../../protocol/src';
+import { appReferences } from '@soytec/protocol/preview';
+import { verifiedEvent, type SignedEvent } from '@soytec/protocol';
 import type { Filter } from 'nostr-tools';
 
 let bundle: Promise<Blob> | undefined;

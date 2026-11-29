@@ -2,7 +2,9 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { dependencyManifest, toolchainProfileId } from '../apps/studio/hosting/toolchain-profile';
-import toolchain from '../apps/cli/vendor/toolchain.json';
+import deployManifest from '../deploy/manifest.json';
+
+const pnpmVersion = deployManifest.components.worker.pnpm;
 
 const [destination, image, ...projects] = process.argv.slice(2);
 if (!destination || !/^sha256:[a-f0-9]{64}$/.test(image ?? '') || !projects.length)
@@ -15,7 +17,7 @@ await mkdir(root);
 const ids = new Set<string>();
 for (const project of projects) {
   const manifest = JSON.parse(await readFile(join(project, 'package.json'), 'utf8'));
-  if (manifest.packageManager !== `pnpm@${toolchain.pnpm.version}`)
+  if (manifest.packageManager !== `pnpm@${pnpmVersion}`)
     throw new Error('Additional profiles must use the worker’s pinned pnpm version.');
   // Do not import project hooks, registry credentials, source or scripts into the build context.
   if (manifest.pnpm && Object.keys(manifest.pnpm).length)
@@ -62,7 +64,7 @@ USER root
 COPY profiles /opt/profiles
 COPY job-entry.js /opt/studio/job-entry.js
 RUN for profile in /opt/profiles/*; do \\
-      cd "$profile" && /usr/local/bin/node /opt/toolchains/pnpm-${toolchain.pnpm.version}/package/bin/pnpm.cjs install --frozen-lockfile --ignore-scripts --store-dir /tmp/soy-profile-store || exit; \\
+      cd "$profile" && /usr/local/bin/node /opt/toolchains/pnpm-${pnpmVersion}/package/bin/pnpm.cjs install --frozen-lockfile --ignore-scripts --store-dir /tmp/soy-profile-store || exit; \\
     done && rm -rf /tmp/soy-profile-store && chmod -R a+rX /opt/profiles
 USER 1000:1000
 WORKDIR /workspace

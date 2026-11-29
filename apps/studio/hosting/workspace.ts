@@ -1,8 +1,8 @@
 import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { sourceGit } from '../../../packages/grasp/src/client';
-import { checkSource, regularFile } from '../../../packages/publish/src/project';
-import { DiagnosticError } from '../../../packages/diagnostics/src';
+import { sourceGit } from '@soytec/creator/grasp';
+import { checkSource, regularFile } from '@soytec/creator/publish/project';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
 import { jobLimits, jobPath, validateJobFiles, type JobFiles } from './container';
 
 const error = (message: string) =>

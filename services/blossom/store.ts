@@ -2,13 +2,13 @@ import { Database } from 'bun:sqlite';
 import { mkdir, readdir, open, rename, unlink, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { transferDeadline, UPLOAD_TIMEOUTS } from '../../packages/blossom/src/transfer';
+import { transferDeadline, UPLOAD_TIMEOUTS } from '@soytec/creator/blossom/transfer';
 import {
   BlossomError,
   HASH,
   extension,
   type BlobDescriptor,
-} from '../../packages/blossom/src/protocol';
+} from '@soytec/creator/blossom/protocol';
 
 type BlobRow = { hash: string; size: number; type: string; uploaded: number };
 export type StoreLimits = {

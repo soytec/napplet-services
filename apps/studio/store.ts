@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { DiagnosticError } from '../../packages/diagnostics/src';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
 import type { Project } from './types';
 import { reasoningLimits } from './types';
 

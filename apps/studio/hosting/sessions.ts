@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { verifiedEvent, sha256 } from '../../../packages/protocol/src';
-import { DiagnosticError } from '../../../packages/diagnostics/src';
+import { verifiedEvent, sha256 } from '@soytec/protocol';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
 
 export const sessionInput = z.object({ nonce: z.uuid() }).strict();
 const denied = () =>

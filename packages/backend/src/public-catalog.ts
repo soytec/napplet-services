@@ -1,5 +1,5 @@
 import { withPublicationLink } from './publication-link';
-import { validatedVideo } from '../../protocol/src/preview-video';
+import { validatedVideo } from '@soytec/protocol/preview-video';
 import { blocked, manifestBlocked } from '../../moderation/src/policy';
 import { resolve } from 'node:path';
 import {
@@ -8,17 +8,17 @@ import {
   publicNapplet,
   type PublicCache,
 } from './public-model';
-import { decodeAddress, eventSchema, identityAddress, type SignedEvent } from '../../protocol/src';
+import { decodeAddress, eventSchema, identityAddress, type SignedEvent } from '@soytec/protocol';
 import type { Lookup } from './catalog';
-import { missingDomains } from '../../runtime/src/capabilities';
-import { validatedPreview } from '../../protocol/src/preview';
+import { missingDomains } from '@soytec/runtime/capabilities';
+import { validatedPreview } from '@soytec/protocol/preview';
 import { indexedEntries, indexedLookup, indexStore, indexHealth } from './indexed-catalog';
 import { manifestKey, newerManifest } from './index-store';
-import { legacySnapshotAddress, validateRelease } from '../../protocol/src/manifest';
+import { legacySnapshotAddress, validateRelease } from '@soytec/protocol/manifest';
 import {
   snapshotPresentationAddress,
   standalonePresentationKey,
-} from '../../protocol/src/presentation-pairs';
+} from '@soytec/protocol/presentation-pairs';
 
 // Set by the dev launcher only. No request, hostname, or URL parameter can enable this mode.
 export function publicDirectory() {

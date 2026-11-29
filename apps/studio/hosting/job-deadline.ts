@@ -1,4 +1,4 @@
-import { DiagnosticError } from '../../../packages/diagnostics/src';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
 
 /** The controller owns the budget. Leave export/cleanup to the worker after this stops. */
 export async function withJobDeadline<T>(

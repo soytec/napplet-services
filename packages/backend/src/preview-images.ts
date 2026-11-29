@@ -1,7 +1,7 @@
 import sharp from 'sharp';
 import { mkdir, rename, readdir, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { sha256, type SignedEvent } from '../../protocol/src';
+import { sha256, type SignedEvent } from '@soytec/protocol';
 import {
   appReferences,
   latestMetadata,
@@ -10,11 +10,11 @@ import {
   MAX_PREVIEW_BYTES,
   MAX_CACHED_PREVIEW_BYTES,
   type CachedPreview,
-} from '../../protocol/src/preview';
+} from '@soytec/protocol/preview';
 import { fetchPublicBytes, publicResourceUrl } from './blossom';
-import { manifestIcon } from '../../protocol/src/manifest';
-import { iconSources, verifyIconBytes } from '../../protocol/src/icon';
-import { manifestScreenshotSources, type PresentationClaim } from '../../protocol/src/presentation';
+import { manifestIcon } from '@soytec/protocol/manifest';
+import { iconSources, verifyIconBytes } from '@soytec/protocol/icon';
+import { manifestScreenshotSources, type PresentationClaim } from '@soytec/protocol/presentation';
 
 export function previewImageUrl(input: string) {
   if (input.length > 4096) throw new Error('Preview URL is too long');

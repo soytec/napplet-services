@@ -3,12 +3,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { finalizeEvent, getPublicKey } from 'nostr-tools';
-import { sha256, type SignedEvent } from '../../protocol/src';
+import { sha256, type SignedEvent } from '@soytec/protocol';
 import {
   descriptorVideos,
   validatedVideo,
   inspectPreviewVideo,
-} from '../../protocol/src/preview-video';
+} from '@soytec/protocol/preview-video';
 import {
   cachedVideoBytes,
   indexPreviewVideos,

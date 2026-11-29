@@ -14,7 +14,7 @@ import {
   sourceUrls,
   graspOrigin,
   type SourcePublication,
-} from '../../packages/grasp/src/client';
+} from '@soytec/creator/grasp';
 
 let directory: string;
 let origin: string;

@@ -5,7 +5,7 @@ import {
   studioChannel,
   studioSignerOrigin,
   studioSignRequest,
-} from '../../packages/identity/src/studio-channel';
+} from '@soytec/creator/identity/studio-channel';
 
 test('shell signer binds origin, window, channel, account and exact template; disconnect rejects pending work', async () => {
   const key = generateSecretKey(),

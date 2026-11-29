@@ -2,7 +2,7 @@ import { RelayPool, type RelayOptions } from 'applesauce-relay';
 import { matchFilter, type Filter } from 'nostr-tools';
 import { take, takeUntil, takeWhile, timer, fromEvent } from 'rxjs';
 import { PreviewWebSocket, previewRelayUrl } from './preview-relay';
-import { verifiedEvent, type SignedEvent } from '../../protocol/src';
+import { verifiedEvent, type SignedEvent } from '@soytec/protocol';
 
 /** Runs in Node so ws enforces connection-time DNS checks for untrusted hints. */
 export async function queryDiscoveryEvents(

@@ -5,7 +5,7 @@ import { siteOrigin } from './site-origin';
 import { fetchPublicBytes, publicResourceUrl } from './blossom';
 import records from '../data/catalog.json';
 import { publicNapplet, publicNappletSchema } from './public-model';
-import { RUNTIME_PROFILE } from '../../runtime/src/capabilities';
+import { RUNTIME_PROFILE } from '@soytec/runtime/capabilities';
 import { finalizeEvent } from 'nostr-tools';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';

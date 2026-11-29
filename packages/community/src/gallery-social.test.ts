@@ -13,9 +13,25 @@ import {
   commentTemplate,
   deletionTemplate,
   commentLikeTemplate,
-} from '../../protocol/src/social';
-import { signAnonymousZap } from '../../../apps/web/src/lib/community-client';
+} from '@soytec/protocol/social';
+import { PrivateKeySigner } from 'applesauce-signers/signers/private-key-signer';
+import { verifiedEvent } from '@soytec/protocol';
 import fixtures from '../../backend/data/catalog.json';
+
+async function signAnonymousZap(template: {
+  kind: number;
+  content: string;
+  tags: string[][];
+  created_at: number;
+}) {
+  if (template.kind !== 9734) throw new Error('Anonymous signing is only available for zaps.');
+  const signer = new PrivateKeySigner();
+  try {
+    return verifiedEvent(await signer.signEvent(template));
+  } finally {
+    signer.key.fill(0);
+  }
+}
 
 test('gallery aggregation shares bounded refreshes, rotates past the first page and distinguishes unknown counts', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'gallery-social-'));

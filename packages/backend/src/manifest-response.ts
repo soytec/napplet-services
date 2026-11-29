@@ -1,4 +1,4 @@
-import { decodeAddress, identityAddress } from '../../protocol/src';
+import { decodeAddress, identityAddress } from '@soytec/protocol';
 import { resolveNapplet } from './catalog';
 import { resolvePublicNapplet, catalogStatus } from './public-catalog';
 import { indexedRevision } from './indexed-catalog';

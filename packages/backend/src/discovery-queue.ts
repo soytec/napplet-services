@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { discoveryTarget, type DiscoveryTarget } from '../../protocol/src/discovery';
+import { discoveryTarget, type DiscoveryTarget } from '@soytec/protocol/discovery';
 import { blocked } from '../../moderation/src/policy';
 
 export type DiscoveryState = 'queued' | 'searching' | 'found' | 'missing' | 'failed';

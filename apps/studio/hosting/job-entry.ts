@@ -6,7 +6,7 @@ import { run } from '../process';
 import { withJobDeadline } from './job-deadline';
 import { selectToolchainProfile } from './toolchain-profile';
 
-import { diagnose, formatDiagnostic } from '../../../packages/diagnostics/src';
+import { diagnose, formatDiagnostic } from '@soytec/protocol/diagnostics';
 
 export async function linkToolchainNodeModules(
   workspace: string,

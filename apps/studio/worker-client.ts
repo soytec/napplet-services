@@ -1,6 +1,6 @@
 import { tmpdir } from 'node:os';
 import { z } from 'zod';
-import { DiagnosticError, ToolOutput, type Diagnostic } from '../../packages/diagnostics/src';
+import { DiagnosticError, ToolOutput, type Diagnostic } from '@soytec/protocol/diagnostics';
 import { cleanEnvironment } from './agent';
 import type { StudioSurface } from './surface';
 

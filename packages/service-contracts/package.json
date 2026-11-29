@@ -1,0 +1,92 @@
+{
+  "name": "@soytec/service-contracts",
+  "version": "0.1.0",
+  "description": "Browser-safe contracts, schemas, public catalog models, and HTTP/SSE clients for Soytec hosted services (Catalog API & Hosted Studio).",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./version": {
+      "types": "./dist/version.d.ts",
+      "default": "./dist/version.js"
+    },
+    "./catalog": {
+      "types": "./dist/catalog.d.ts",
+      "default": "./dist/catalog.js"
+    },
+    "./public-model": {
+      "types": "./dist/public-model.d.ts",
+      "default": "./dist/public-model.js"
+    },
+    "./genealogy": {
+      "types": "./dist/genealogy.d.ts",
+      "default": "./dist/genealogy.js"
+    },
+    "./detail-assets": {
+      "types": "./dist/detail-assets.d.ts",
+      "default": "./dist/detail-assets.js"
+    },
+    "./source": {
+      "types": "./dist/source.d.ts",
+      "default": "./dist/source.js"
+    },
+    "./zaps": {
+      "types": "./dist/zaps.d.ts",
+      "default": "./dist/zaps.js"
+    },
+    "./share-note": {
+      "types": "./dist/share-note.d.ts",
+      "default": "./dist/share-note.js"
+    },
+    "./moderation": {
+      "types": "./dist/moderation.d.ts",
+      "default": "./dist/moderation.js"
+    },
+    "./ssr": {
+      "types": "./dist/ssr.d.ts",
+      "default": "./dist/ssr.js"
+    },
+    "./studio": {
+      "types": "./dist/studio/index.d.ts",
+      "default": "./dist/studio/index.js"
+    },
+    "./studio/hosted-client": {
+      "types": "./dist/studio/hosted-client.d.ts",
+      "default": "./dist/studio/hosted-client.js"
+    },
+    "./studio/preview-contract": {
+      "types": "./dist/studio/preview-contract.d.ts",
+      "default": "./dist/studio/preview-contract.js"
+    },
+    "./studio/connections-model": {
+      "types": "./dist/studio/connections-model.d.ts",
+      "default": "./dist/studio/connections-model.js"
+    },
+    "./studio/types": {
+      "types": "./dist/studio/types.d.ts",
+      "default": "./dist/studio/types.js"
+    }
+  },
+  "dependencies": {
+    "@noble/hashes": "2.0.1",
+    "@scure/base": "2.4.0",
+    "@soytec/protocol": "0.35.0",
+    "@soytec/runtime": "0.35.0",
+    "nostr-tools": "2.25.2",
+    "zod": "4.6.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/soytec/napplet-services.git",
+    "directory": "packages/service-contracts"
+  }
+}

@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { DiagnosticError } from '../../../packages/diagnostics/src';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
 
 /** Write-ahead request receipts prevent an ambiguous disconnect from spending twice.
  * Only input hashes and safe outcomes are stored; prompts and keys are excluded. */

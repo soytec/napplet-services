@@ -4,7 +4,7 @@ import { resolveNapplet } from './catalog';
 import { readPublicCatalog } from './public-catalog';
 import { examples, examplePoster } from '../../examples/artifact';
 import { previewImage } from './previews';
-import { sha256 } from '../../protocol/src/artifact';
+import { sha256 } from '@soytec/protocol/artifact';
 import { OG_VERSION } from './public-model';
 import { indexedRevision } from './indexed-catalog';
 import textMetrics from '../assets/og-text-metrics.json';

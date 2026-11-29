@@ -1,10 +1,10 @@
-import { decodeAddress, eventSchema, identityAddress, type SignedEvent } from '../../protocol/src';
+import { decodeAddress, eventSchema, identityAddress, type SignedEvent } from '@soytec/protocol';
 import {
   legacySnapshotAddress,
   validateManifest,
   validateRelease,
-} from '../../protocol/src/manifest';
-import { standalonePresentationKey } from '../../protocol/src/presentation-pairs';
+} from '@soytec/protocol/manifest';
+import { standalonePresentationKey } from '@soytec/protocol/presentation-pairs';
 import { indexStore } from './indexed-catalog';
 import { manifestKey } from './index-store';
 

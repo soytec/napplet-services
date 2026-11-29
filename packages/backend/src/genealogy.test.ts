@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { finalizeEvent, getPublicKey } from 'nostr-tools';
 import fixtures from '../data/catalog.json';
 import { buildGenealogy } from './genealogy';
-import type { SignedEvent } from '../../protocol/src';
+import type { SignedEvent } from '@soytec/protocol';
 
 const key = new Uint8Array(32);
 key[31] = 1;

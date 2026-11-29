@@ -1,10 +1,10 @@
-import { encodeAddress, identityAddress, type SignedEvent } from '../../protocol/src';
+import { encodeAddress, identityAddress, type SignedEvent } from '@soytec/protocol';
 import {
   legacySnapshotAddress,
   manifestFormat,
   validateManifest,
-} from '../../protocol/src/manifest';
-import { nappletAddressSchema } from '../../protocol/src/remix';
+} from '@soytec/protocol/manifest';
+import { nappletAddressSchema } from '@soytec/protocol/remix';
 function single(event: SignedEvent, key: string) {
   const tags = event.tags.filter((t) => t[0] === key);
   if (tags.length > 1 || (tags.length && !tags[0][1]))

@@ -4,15 +4,15 @@ import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { sha256 as hashBytes } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
-import { inspectInvoice } from '../../protocol/src/invoice';
-import { socialScope, commentScope, commentTemplate, eventScope } from '../../protocol/src/social';
+import { inspectInvoice } from '@soytec/protocol/invoice';
+import { socialScope, commentScope, commentTemplate, eventScope } from '@soytec/protocol/social';
 import {
   resolveZapEndpoint,
   requestZapInvoice,
   verifiedZapReceipt,
   zapTotals,
 } from '../../backend/src/zaps';
-import { verifiedEvent } from '../../protocol/src';
+import { verifiedEvent } from '@soytec/protocol';
 import type { SocialContext } from '../../backend/src/social-service';
 const author = generateSecretKey(),
   alice = generateSecretKey(),

@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, writeFile, chmod, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { run, type RunOptions } from '../process';
-import { DiagnosticError } from '../../../packages/diagnostics/src';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
 import cpuCheck from '../../../scripts/deploy-cpu-check.sh' with { type: 'text' };
 import worker from './container-worker.js' with { type: 'text' };
 

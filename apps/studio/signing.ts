@@ -1,10 +1,10 @@
 import type { EventTemplate } from 'nostr-tools';
-import { verifiedEvent, type SignedEvent } from '../../packages/protocol/src';
-import type { Account, Accounts } from '../../packages/identity/src/accounts';
-import type { CreatorSigner } from '../../packages/identity/src/signer';
-import { checkPubkey } from '../../packages/identity/src/signer';
-import { DiagnosticError } from '../../packages/diagnostics/src';
-import { studioSigningKinds } from '../../packages/identity/src/studio-channel';
+import { verifiedEvent, type SignedEvent } from '@soytec/protocol';
+import type { Account, Accounts } from '@soytec/creator/identity/accounts';
+import type { CreatorSigner } from '@soytec/creator/identity/signer';
+import { checkPubkey } from '@soytec/creator/identity/signer';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
+import { studioSigningKinds } from '@soytec/creator/identity/studio-channel';
 
 type Request = { id: string; template: EventTemplate; pubkey: string };
 type Pending = {

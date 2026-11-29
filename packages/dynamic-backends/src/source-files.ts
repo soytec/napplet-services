@@ -1,5 +1,5 @@
-import { sourceGit } from '../../grasp/src/client';
-import { DiagnosticError, ToolOutput } from '../../diagnostics/src';
+import { sourceGit } from '@soytec/creator/grasp';
+import { DiagnosticError, ToolOutput } from '@soytec/protocol/diagnostics';
 import { BackendError } from './contracts';
 
 export async function blob(

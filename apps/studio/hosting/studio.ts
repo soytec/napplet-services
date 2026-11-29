@@ -4,7 +4,7 @@ import { HostedConnections } from './connections';
 import { cleanEnvironment } from '../agent';
 import { ContainerJobs } from './container';
 import { HostedTools } from './runner';
-import { DiagnosticError } from '../../../packages/diagnostics/src';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
 
 /** Operator-only assembly. No browser chooses a disk path, command, image or owner.
  * Preview delivery must be supplied explicitly; loopback URLs are not a hosted UI. */

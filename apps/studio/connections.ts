@@ -1,7 +1,7 @@
 import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { DiagnosticError } from '../../packages/diagnostics/src';
+import { DiagnosticError } from '@soytec/protocol/diagnostics';
 import { fetchModelCatalogue, modelIdPattern } from './model-catalogue';
 import {
   defaultSteps,

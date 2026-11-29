@@ -3,13 +3,13 @@ import { finalizeEvent } from 'nostr-tools';
 import records from '../data/catalog.json';
 import { gallery, toCard } from './catalog';
 import { publicNapplet } from './public-model';
-import { gallerySearchSchema } from '../../protocol/src';
+import { gallerySearchSchema } from '@soytec/protocol';
 import {
   manifestTopics,
   matchesGallery,
   normalizeTopic,
   topicFacets,
-} from '../../protocol/src/topics';
+} from '@soytec/protocol/topics';
 
 test('topic projection normalizes and deduplicates hashtags without changing the signed event', () => {
   const event = {

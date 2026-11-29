@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { RelayPool } from 'applesauce-relay';
 import { lastValueFrom, toArray } from 'rxjs';
-import { verifiedEvent, type SignedEvent } from '../packages/protocol/src';
+import { verifiedEvent, type SignedEvent } from '@soytec/protocol';
 
 const root = resolve(import.meta.dir, '..');
 export const relayBinary = resolve(root, '.local/bin/napplet-relay');

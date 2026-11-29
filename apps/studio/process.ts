@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
-import { DiagnosticError, ToolOutput } from '../../packages/diagnostics/src';
+import { DiagnosticError, ToolOutput } from '@soytec/protocol/diagnostics';
 
 export type RunOptions = {
   cwd: string;
