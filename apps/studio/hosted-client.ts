@@ -114,9 +114,11 @@ export function hostedStudioClient(
       throw new Error('Hosted Studio requests must stay on the Studio API origin.');
     await connect();
     assertAccount();
+    const headers = new Headers(init.headers);
+    headers.set('Authorization', 'Bearer ' + session!.token);
     const response = await fetchImpl(resolved.href, {
       ...init,
-      headers: { ...init.headers, Authorization: 'Bearer ' + session!.token },
+      headers,
       cache: 'no-store',
       credentials: 'omit',
       redirect: 'error',

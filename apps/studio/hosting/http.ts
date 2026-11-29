@@ -98,45 +98,73 @@ export function studioHttp(options: {
       if (url.pathname === '/api/studio/events' && request.method === 'GET') {
         if (totalStreams >= 64 || ownerStreamCount(session.owner) >= 4)
           return json({ error: 'Too many active Studio event streams.' }, 429);
-        let cleanup: (() => void) | undefined;
+        let closed = false;
+        let heartbeat: ReturnType<typeof setInterval> | undefined;
+        let unsubscribe: (() => void) | undefined;
+        let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
         let send: ((event: StudioStreamEvent) => void) | undefined;
-        const { initial, unsubscribe } = await options.registry.subscribe(
-          session.owner,
-          (event) => send?.(event),
-          verifyActive,
-        );
+        const entry = {
+          owner: session.owner,
+          close: () => {
+            if (closed) return;
+            closed = true;
+            if (heartbeat) clearInterval(heartbeat);
+            request.signal.removeEventListener('abort', entry.close);
+            unsubscribe?.();
+            unsubscribe = undefined;
+            const set = activeStreams.get(session.id);
+            if (set) {
+              set.delete(entry);
+              if (!set.size) activeStreams.delete(session.id);
+            }
+            totalStreams = Math.max(0, totalStreams - 1);
+            try {
+              streamController?.close();
+            } catch {
+              /* stream already closed */
+            }
+          },
+        };
+        // Reserve the slot synchronously before awaiting owner init to prevent TOCTOU overflow.
+        let set = activeStreams.get(session.id);
+        if (!set) {
+          set = new Set();
+          activeStreams.set(session.id, set);
+        }
+        set.add(entry);
+        totalStreams++;
+        request.signal.addEventListener('abort', entry.close, { once: true });
+        let initial;
+        try {
+          if (request.signal.aborted) {
+            entry.close();
+            return new Response(null, { status: 499, headers });
+          }
+          const subscription = await options.registry.subscribe(
+            session.owner,
+            (event) => send?.(event),
+            verifyActive,
+          );
+          if (closed) {
+            subscription.unsubscribe();
+            throw new DiagnosticError(
+              'STUDIO_AUTH',
+              'Reconnect Studio using the selected shell account.',
+            );
+          }
+          initial = subscription.initial;
+          unsubscribe = subscription.unsubscribe;
+        } catch (error) {
+          entry.close();
+          throw error;
+        }
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
-            let closed = false;
-            const entry = {
-              owner: session.owner,
-              close: () => {
-                if (closed) return;
-                closed = true;
-                clearInterval(heartbeat);
-                request.signal.removeEventListener('abort', entry.close);
-                unsubscribe();
-                const set = activeStreams.get(session.id);
-                if (set) {
-                  set.delete(entry);
-                  if (!set.size) activeStreams.delete(session.id);
-                }
-                totalStreams = Math.max(0, totalStreams - 1);
-                try {
-                  controller.close();
-                } catch {
-                  /* stream already closed */
-                }
-              },
-            };
-            cleanup = entry.close;
-            let set = activeStreams.get(session.id);
-            if (!set) {
-              set = new Set();
-              activeStreams.set(session.id, set);
+            streamController = controller;
+            if (closed || request.signal.aborted) {
+              entry.close();
+              return;
             }
-            set.add(entry);
-            totalStreams++;
             send = (event) => {
               if (closed) return;
               try {
@@ -145,7 +173,7 @@ export function studioHttp(options: {
                 entry.close();
               }
             };
-            const heartbeat = setInterval(() => {
+            heartbeat = setInterval(() => {
               if (closed) return;
               try {
                 verifyActive();
@@ -155,15 +183,10 @@ export function studioHttp(options: {
               }
             }, options.heartbeatMs ?? 25000);
             heartbeat.unref?.();
-            request.signal.addEventListener('abort', entry.close, { once: true });
-            if (request.signal.aborted) {
-              entry.close();
-              return;
-            }
             send({ type: 'state', state: initial });
           },
           cancel() {
-            cleanup?.();
+            entry.close();
           },
         });
         return new Response(stream, {

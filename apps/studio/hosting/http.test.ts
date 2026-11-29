@@ -307,3 +307,125 @@ test('hosted HTTPS authenticates NIP-98 sessions, enforces owner isolation, idem
     await registry.close();
   }
 });
+
+
+test('SSE stream caps are enforced atomically across concurrent opens and hostedStudioClient preserves Headers instances', async () => {
+  const origin = 'https://studio.example';
+  const key = generateSecretKey();
+  const owner = getPublicKey(key);
+  let releaseOpen!: () => void;
+  const openGate = new Promise<void>((resolve) => {
+    releaseOpen = resolve;
+  });
+  let http!: ReturnType<typeof studioHttp>;
+  let registry!: OwnerStudios;
+  const sessions = new StudioSessions(
+    origin,
+    (p) => p === owner,
+    Date.now,
+    (p) => void registry.deactivate(p),
+    (id) => http.closeSession(id),
+  );
+  registry = new OwnerStudios(
+    () => [owner],
+    async () => {
+      await openGate;
+      return {
+        state: async () => ({ projects: [], model: 'fixture' }),
+        subscribe: () => () => {},
+        close: async () => {},
+      } as unknown as StudioSurface;
+    },
+  );
+  http = studioHttp({ origin, sessions, registry, heartbeatMs: 60000 });
+  try {
+    const body = JSON.stringify({ nonce: crypto.randomUUID() });
+    const proof = finalizeEvent(
+      {
+        kind: 27235,
+        content: '',
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [
+          ['u', origin + '/api/studio/session'],
+          ['method', 'POST'],
+          ['payload', await sha256(body)],
+        ],
+      },
+      key,
+    );
+    const session = await sessions.authorize(
+      'Nostr ' + Buffer.from(JSON.stringify(proof)).toString('base64'),
+      body,
+    );
+    const controllers = Array.from({ length: 6 }, () => new AbortController());
+    const pending = controllers.map((controller) =>
+      http.fetch(
+        new Request(origin + '/api/studio/events', {
+          headers: { Authorization: 'Bearer ' + session.token, Origin: origin },
+          signal: controller.signal,
+        }),
+      ),
+    );
+    releaseOpen();
+    const responses = await Promise.all(pending);
+    const statuses = responses.map((r) => r.status).sort();
+    expect(statuses).toEqual([200, 200, 200, 200, 429, 429]);
+
+    // Closing one active stream releases its slot immediately.
+    const firstOpen = responses.findIndex((r) => r.status === 200);
+    await responses[firstOpen].body?.cancel();
+    const replacement = await http.fetch(
+      new Request(origin + '/api/studio/events', {
+        headers: { Authorization: 'Bearer ' + session.token, Origin: origin },
+      }),
+    );
+    expect(replacement.status).toBe(200);
+    await replacement.body?.cancel();
+    for (const r of responses) if (r.status === 200) await r.body?.cancel();
+
+    // hostedStudioClient preserves Headers instances and tuple arrays when adding Bearer auth.
+    const seenHeaders: Array<{ accept: string | null; custom: string | null; auth: string | null }> =
+      [];
+    const client = hostedStudioClient(
+      origin,
+      {
+        pubkey: owner,
+        currentPubkey: () => owner,
+        sign: async (_pk, template) => finalizeEvent(template, key),
+      },
+      async (input, init) => {
+        const req = input instanceof Request ? input : new Request(String(input), init);
+        if (new URL(req.url).pathname === '/api/studio/state') {
+          seenHeaders.push({
+            accept: req.headers.get('accept'),
+            custom: req.headers.get('x-custom-probe'),
+            auth: req.headers.get('authorization'),
+          });
+        }
+        return http.fetch(req);
+      },
+    );
+    const res1 = await client.fetch!(origin + '/api/studio/state', {
+      headers: new Headers({ Accept: 'application/json', 'X-Custom-Probe': 'from-headers' }),
+    });
+    expect(res1.status).toBe(200);
+    const res2 = await client.fetch!(origin + '/api/studio/state', {
+      headers: [
+        ['Accept', 'application/json'],
+        ['X-Custom-Probe', 'from-tuples'],
+      ],
+    });
+    expect(res2.status).toBe(200);
+    expect(seenHeaders).toHaveLength(2);
+    expect(seenHeaders[0].accept).toBe('application/json');
+    expect(seenHeaders[0].custom).toBe('from-headers');
+    expect(seenHeaders[0].auth).toMatch(/^Bearer [a-f0-9]{64}$/);
+    expect(seenHeaders[1].accept).toBe('application/json');
+    expect(seenHeaders[1].custom).toBe('from-tuples');
+    expect(seenHeaders[1].auth).toMatch(/^Bearer [a-f0-9]{64}$/);
+    await client.close();
+  } finally {
+    http.close();
+    await registry.close();
+  }
+});
