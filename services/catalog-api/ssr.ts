@@ -33,7 +33,14 @@ import { readPolicy } from '../../packages/moderation/src/policy';
 
 const SSR_MAX_BODY_BYTES = 64 * 1024;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
-const FORWARDED_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'forwarded'];
+const FORWARDED_HEADERS = [
+  'x-forwarded-for',
+  'x-forwarded-host',
+  'x-forwarded-proto',
+  'x-real-ip',
+  'via',
+  'forwarded',
+];
 
 const ssrHeaders = {
   'Cache-Control': 'no-store',
@@ -47,12 +54,14 @@ const ssrJson = (value: unknown, status = 200) =>
   Response.json(value, { status, headers: ssrHeaders });
 
 function isLoopbackAddress(address: string | null | undefined) {
-  if (!address) return true;
+  // Undefined is permitted only for direct in-process handler calls without a socket.
+  // Live HTTP sockets passing null or empty strings fail closed.
+  if (address === undefined) return true;
+  if (!address) return false;
   return (
     address === '127.0.0.1' ||
     address === '::1' ||
-    address === '::ffff:127.0.0.1' ||
-    address === 'localhost'
+    address === '::ffff:127.0.0.1'
   );
 }
 
@@ -79,10 +88,21 @@ function assertLoopbackRequest(request: Request, remoteAddress?: string | null) 
     );
   }
   const hostHeader = request.headers.get('host');
-  if (hostHeader) {
+  if (hostHeader !== null) {
+    const trimmed = hostHeader.trim();
+    if (!trimmed || /[\s/@\\?#]/.test(trimmed)) {
+      return ssrJson({ error: 'Invalid Host header.', code: 'LOOPBACK_ONLY' }, 403);
+    }
     try {
-      const parsed = new URL(`http://${hostHeader}`);
-      if (!LOOPBACK_HOSTS.has(parsed.hostname)) {
+      const parsed = new URL(`http://${trimmed}`);
+      if (
+        parsed.username ||
+        parsed.password ||
+        parsed.pathname !== '/' ||
+        parsed.search ||
+        parsed.hash ||
+        !LOOPBACK_HOSTS.has(parsed.hostname)
+      ) {
         return ssrJson(
           { error: 'Internal SSR API requires a loopback Host header.', code: 'LOOPBACK_ONLY' },
           403,
@@ -341,8 +361,14 @@ export async function handleInternalSsrRequest(
     if (pathname === CATALOG_SSR_ROUTES.publicationLink) {
       if (method !== 'POST') return ssrJson({ error: 'Method not allowed.' }, 405);
       const { naddr } = ssrPublicationLinkInputSchema.parse(await readJsonBody(request));
+      let address: string;
+      try {
+        address = identityAddress(decodeAddress(naddr));
+      } catch {
+        return ssrJson({ error: 'Invalid napplet address.', code: 'INVALID_REQUEST' }, 400);
+      }
       if (!process.env.SPACE_COMMUNITY_DIR) return ssrJson({ permalink: null });
-      const known = communityStore().publicationLink(identityAddress(decodeAddress(naddr)));
+      const known = communityStore().publicationLink(address);
       if (known) return ssrJson({ permalink: known });
       const listing = await lookupNapplet({ type: 'address', naddr });
       return ssrJson({ permalink: listing?.permalink ?? null });

@@ -224,25 +224,58 @@ describe('standalone Catalog API server', () => {
     expect(policy.relays.length).toBeGreaterThan(0);
 
     // Defense-in-depth checks on /internal/ssr/*
-    // 1. Rejects proxied requests with X-Forwarded-For or Forwarded
-    const proxied = await fetch(`${started.origin}${CATALOG_SSR_ROUTES.contract}`, {
-      headers: { 'X-Forwarded-For': '203.0.113.9' },
-    });
-    expect(proxied.status).toBe(403);
+    // 1. Rejects proxied requests with X-Forwarded-For, X-Real-IP, Via, or Forwarded
+    for (const [header, value] of [
+      ['X-Forwarded-For', '203.0.113.9'],
+      ['X-Real-IP', '203.0.113.9'],
+      ['Via', '1.1 edge-proxy'],
+      ['Forwarded', 'for=203.0.113.9'],
+    ] as const) {
+      const proxied = await fetch(`${started.origin}${CATALOG_SSR_ROUTES.contract}`, {
+        headers: { [header]: value },
+      });
+      expect(proxied.status).toBe(403);
+    }
 
-    // 2. Rejects non-loopback remote address
-    const remoteRes = await handleCatalogApiRequest(
-      new Request(`http://127.0.0.1:19350${CATALOG_SSR_ROUTES.contract}`),
-      { remoteAddress: '198.51.100.22' },
-    );
-    expect(remoteRes.status).toBe(403);
+    // 2. Rejects non-loopback, null, or empty remoteAddress (fails closed)
+    for (const remoteAddress of ['198.51.100.22', null, ''] as const) {
+      const remoteRes = await handleCatalogApiRequest(
+        new Request(`http://127.0.0.1:19350${CATALOG_SSR_ROUTES.contract}`),
+        { remoteAddress },
+      );
+      expect(remoteRes.status).toBe(403);
+    }
 
-    // 3. Rejects non-loopback Host header
+    // 3. Rejects non-loopback or smuggled Host headers (userinfo, path)
     const badHost = await handleCatalogApiRequest(
       new Request(`http://napplet.soy${CATALOG_SSR_ROUTES.contract}`),
       { remoteAddress: '127.0.0.1' },
     );
     expect(badHost.status).toBe(403);
+
+    for (const smuggledHost of [
+      'evil.example@127.0.0.1:19350',
+      '127.0.0.1:19350/extra',
+      '127.0.0.1:19350?x=1',
+      'evil.example',
+    ]) {
+      const smuggledRes = await handleCatalogApiRequest(
+        new Request(`http://127.0.0.1:19350${CATALOG_SSR_ROUTES.contract}`, {
+          headers: { Host: smuggledHost },
+        }),
+        { remoteAddress: '127.0.0.1' },
+      );
+      expect(smuggledRes.status).toBe(403);
+    }
+
+    // 4. Malformed naddr on /internal/ssr/publication-link returns 400 (not 500)
+    const badNaddr = await fetch(`${started.origin}${CATALOG_SSR_ROUTES.publicationLink}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', [CONTRACT_VERSION_HEADER]: '1' },
+      body: JSON.stringify({ naddr: 'not-a-valid-naddr' }),
+    });
+    expect(badNaddr.status).toBe(400);
+    expect(await badNaddr.json()).toMatchObject({ code: 'INVALID_REQUEST' });
 
     // 4. Rejects incompatible X-Soytec-Contract-Version with 426 Upgrade Required
     const mismatch = await fetch(`${started.origin}${CATALOG_SSR_ROUTES.contract}`, {

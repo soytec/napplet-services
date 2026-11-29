@@ -119,6 +119,52 @@ describe('@soytec/service-contracts', () => {
     ).toThrow('canonical HTTPS origin');
   });
 
+  test('hostedStudioClient.subscribe stops retrying immediately on HTTP 426 contract mismatch', async () => {
+    const pubkey = 'a'.repeat(64);
+    let eventCalls = 0;
+    const errors: Error[] = [];
+    const client = hostedStudioClient(
+      'https://napplet.soy',
+      {
+        pubkey,
+        currentPubkey: () => pubkey,
+        sign: async (_pk, template) => ({
+          ...template,
+          pubkey,
+          id: 'b'.repeat(64),
+          sig: 'c'.repeat(128),
+        }),
+      },
+      async (input) => {
+        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        if (url.pathname === '/api/studio/session') {
+          return Response.json({ token: 'd'.repeat(64), expires: Date.now() + 60000 });
+        }
+        if (url.pathname === '/api/studio/events') {
+          eventCalls++;
+          return Response.json(
+            { error: 'Unsupported Studio contract version.', code: 'CONTRACT_VERSION_MISMATCH' },
+            { status: 426 },
+          );
+        }
+        return Response.json({ error: 'Not found' }, { status: 404 });
+      },
+    );
+    const stop = client.subscribe!(
+      () => {},
+      (err) => errors.push(err),
+    );
+    try {
+      await new Promise((r) => setTimeout(r, 80));
+      expect(eventCalls).toBe(1);
+      expect(errors).toHaveLength(1);
+      expect(errors[0].message).toContain('Unsupported Studio contract version.');
+    } finally {
+      stop();
+      await client.close();
+    }
+  });
+
   test('public catalog link/detail helpers and moderation target normalization are deterministic', () => {
     const rev = 'd'.repeat(64);
     expect(OG_VERSION).toBe('4');

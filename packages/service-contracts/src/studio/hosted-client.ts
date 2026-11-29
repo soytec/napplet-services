@@ -282,11 +282,16 @@ export function hostedStudioClient(
             referrerPolicy: 'no-referrer',
             signal,
           });
-          if (response.status === 401 || response.status === 403) {
+          if (response.status === 401 || response.status === 403 || response.status === 426) {
             const payload = await response.json().catch(() => ({}));
             if (active)
               onError?.(
-                new Error(payload.error ?? 'Reconnect Studio using the selected shell account.'),
+                new Error(
+                  payload.error ??
+                    (response.status === 426
+                      ? 'Studio contract version mismatch. Reload the tab to upgrade.'
+                      : 'Reconnect Studio using the selected shell account.'),
+                ),
               );
             return;
           }

@@ -14,7 +14,8 @@ export async function cliDownload(request: Request, version: string, name: strin
     !/^(?:soyli|napplet-space)-(darwin|linux)-(arm64|x64)\.tar\.gz(\.sha256)?$/.test(name)
   )
     return new Response('Not found', { status: 404, headers });
-  const root = process.env.SPACE_CLI_DOWNLOAD_DIR || resolve(process.cwd(), '../../.local/cli');
+  const root =
+    process.env.SPACE_CLI_DOWNLOAD_DIR || resolve(import.meta.dir, '../../../.local/cli');
   const path = join(root, version, name);
   const stat = await lstat(path).catch(() => null);
   if (!stat?.isFile() || !(await realpath(path)).startsWith((await realpath(root)) + sep))
