@@ -1,9 +1,16 @@
+import type { StudioStreamEvent } from './types';
+
 export type StudioClient = {
   mode?: 'local' | 'hosted';
   api: <T>(path: string, body?: unknown) => Promise<T>;
   media: (path: string) => Promise<Blob>;
   url: (path: string) => string;
   token: () => string;
+  fetch?: (url: string, init?: RequestInit) => Promise<Response>;
+  subscribe?: (
+    onEvent: (event: StudioStreamEvent) => void,
+    onError?: (error: Error) => void,
+  ) => () => void;
   upload: <T>(
     path: string,
     metadata: unknown,

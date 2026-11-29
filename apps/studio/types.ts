@@ -3,7 +3,7 @@ import type { Diagnostic } from '../../packages/diagnostics/src';
 import type { ProposalState } from './proposal';
 import type { PublicationState } from './publication';
 import type { StudioJob } from './store';
-import type { AgentFinishReason } from './agent';
+import type { AgentEvent, AgentFinishReason } from './agent';
 import type { MergeState } from './merge';
 
 export type Phase =
@@ -65,7 +65,6 @@ export type Project = {
   baseline?: string;
   preview?: string;
   previewUrl?: string;
-  previewValidation?: 'full' | 'browser';
   error?: Diagnostic;
   publication?: PublicationState;
   proposal?: ProposalState;
@@ -77,11 +76,14 @@ export type Project = {
 export type StudioState = {
   projects: Project[];
   model: string;
-  browserBuilds?: boolean;
   browserGit?: boolean;
   connections?: ConnectionState;
   busy?: string;
   jobs?: StudioJob[];
 };
+export type StudioStreamEvent =
+  | { type: 'state'; state: StudioState }
+  | { type: 'stage'; projectId: string; phase: Phase; stage: string }
+  | { type: 'agent'; projectId: string; event: Exclude<AgentEvent, { type: 'session' }> };
 export const working = (phase: Phase) =>
   ['preparing', 'editing', 'checking', 'preparing_release', 'publishing'].includes(phase);

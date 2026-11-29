@@ -1,19 +1,74 @@
-import { pathToFileURL } from 'node:url';
-import { startPreviewServer } from '../../cli/src/preview/server';
-import { previewAssets } from '../../cli/src/preview/assets';
-import { studioPreviewHtml } from '../preview-layout';
+import { resolve } from 'node:path';
+import { z } from 'zod';
+import { MAX_READ_ARTIFACT_BYTES, sha256 } from '../../../packages/protocol/src/artifact';
+import { builtRequirements } from '../../../packages/publish/src/artifact';
+import { regularFile } from '../../../packages/publish/src/project';
+import { assetBytes, readAssets } from '../../../packages/assets/src';
+import { relatedAssetHtml } from '../../../packages/assets/src/related';
 import { DiagnosticError } from '../../../packages/diagnostics/src';
+import { draftPreviewRevisionSchema, type DraftPreviewRevision } from '../preview-contract';
 import type { StudioSessions } from './sessions';
 
-/** Trusted preview host around the existing opaque-origin napplet sandbox.
- * An HttpOnly, path-scoped grant protects source; user HTML is never served as a page. */
+export { draftPreviewRevisionSchema, type DraftPreviewRevision };
+
+const relayUrl = z
+  .string()
+  .max(2048)
+  .transform((value) => new URL(value))
+  .refine(
+    (url) => ['ws:', 'wss:'].includes(url.protocol) && !url.username && !url.password && !url.hash,
+  )
+  .transform((url) => url.href);
+
+const previewConfigSchema = z.object({
+  title: z.string().max(256).optional(),
+  previewId: z.uuid(),
+  entry: z.enum(['index.html', 'dist/index.html']),
+  requires: z
+    .array(z.string().regex(/^[a-z]+$/))
+    .max(32)
+    .default([]),
+  relays: z.array(relayUrl).max(8).default([]),
+  servers: z.array(z.url().max(2048)).max(8).default([]),
+});
+
+const decoder = new TextDecoder('utf-8', { fatal: true });
+
+async function readDraftPreview(directory: string) {
+  const configBytes = await regularFile(directory, 'napplet.json', 16384);
+  const configText = decoder.decode(configBytes);
+  const config = previewConfigSchema.parse(JSON.parse(configText));
+  const originalBytes = await regularFile(directory, config.entry, MAX_READ_ARTIFACT_BYTES);
+  const managed = await readAssets(directory);
+  const bytes = await relatedAssetHtml(originalBytes, managed);
+  if (bytes.length > MAX_READ_ARTIFACT_BYTES)
+    throw new DiagnosticError('STUDIO_PREVIEW', 'This draft exceeds the preview size limit.');
+  const artifactHash = await sha256(bytes);
+  const info: DraftPreviewRevision = {
+    id: await sha256(`${artifactHash}:${configText}:${JSON.stringify(managed)}`),
+    title: config.title ?? 'Draft preview',
+    artifactHash,
+    hostIdentity: `hosted-preview:${config.previewId}:${artifactHash}`,
+    requires: [
+      ...new Set([
+        ...config.requires,
+        ...(managed.assets.some((asset) => asset.storage === 'external') ? ['resource'] : []),
+        ...(config.entry === 'dist/index.html' ? await builtRequirements(bytes) : []),
+      ]),
+    ],
+    relays: config.relays,
+    servers: config.servers,
+    uploadServers: config.servers,
+    assets: managed.assets.map((asset) => ({ hash: asset.hash, mime: asset.mime })),
+  };
+  return { info, bytes };
+}
+
+/** Serves verified built draft HTML bytes and declared local preview assets directly
+ * to the shell's native NIP-5D player without spawning per-draft loopback servers.
+ * Raw draft HTML is never served as an executable HTML page. */
 export class HostedPreviews {
-  private previews = new Map<
-    string,
-    { owner: string; server: ReturnType<typeof startPreviewServer> }
-  >();
-  private grants = new Map<string, { id: string; client: string; expires: number }>();
-  private cookies = new Map<string, { id: string; client: string }>();
+  private previews = new Map<string, { owner: string; directory: string }>();
   constructor(
     private origin: string,
     private sessions: StudioSessions,
@@ -24,36 +79,14 @@ export class HostedPreviews {
         'STUDIO_PREVIEW',
         'The host has too many open previews. Try again later.',
       );
-    const assets = await previewAssets();
-    const server = startPreviewServer(
-      pathToFileURL(directory + '/'),
-      0,
-      false,
-      { ...assets, html: studioPreviewHtml(assets.html) },
-      { network: 'public', readOnly: true },
-    );
     const id = crypto.randomUUID();
-    this.previews.set(id, { owner, server });
+    this.previews.set(id, { owner, directory: resolve(directory) });
     return {
       url: this.origin + '/api/studio/preview/' + id + '/',
       stop: () => {
-        server.stop(true);
         this.previews.delete(id);
-        for (const [key, entry] of this.cookies) if (entry.id === id) this.cookies.delete(key);
-        for (const [key, entry] of this.grants) if (entry.id === id) this.grants.delete(key);
       },
     };
-  }
-  grant(owner: string, client: string, url: string) {
-    const id = new URL(url).pathname.match(/^\/api\/studio\/preview\/([a-f0-9-]{36})\/$/)?.[1];
-    if (!id || this.previews.get(id)?.owner !== owner)
-      throw new DiagnosticError('STUDIO_PREVIEW', 'This preview is unavailable.');
-    for (const [key, value] of this.grants) if (value.expires < Date.now()) this.grants.delete(key);
-    if (this.grants.size >= 512)
-      throw new DiagnosticError('STUDIO_PREVIEW', 'Too many preview requests. Retry shortly.');
-    const access = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
-    this.grants.set(access, { id, client, expires: Date.now() + 60000 });
-    return url + '?access=' + access;
   }
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
@@ -62,97 +95,73 @@ export class HostedPreviews {
       'Referrer-Policy': 'no-referrer',
       'X-Content-Type-Options': 'nosniff',
     };
-    const denied = () =>
+    const forbidden = () =>
       new Response('Reconnect Studio to open this private preview.', { status: 403, headers });
-    const match = /^\/api\/studio\/preview\/([a-f0-9-]{36})(\/.*)$/.exec(url.pathname);
+    const unauthorized = () =>
+      new Response('Reconnect Studio to open this private preview.', { status: 401, headers });
+    const notFound = () => new Response('Preview resource not found.', { status: 404, headers });
     if (
-      !match ||
       request.method !== 'GET' ||
       url.origin !== this.origin ||
+      (request.headers.has('Origin') && request.headers.get('Origin') !== this.origin) ||
       request.headers.get('Sec-Fetch-Site') === 'cross-site'
     )
-      return denied();
+      return forbidden();
+    const token = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1] ?? '';
+    let session;
+    try {
+      session = this.sessions.bearer(token);
+    } catch {
+      return unauthorized();
+    }
+    const match = /^\/api\/studio\/preview\/([a-f0-9-]{36})(\/.*)$/.exec(url.pathname);
+    if (!match) return notFound();
     const [, id, path] = match;
     const entry = this.previews.get(id);
-    if (!entry) return denied();
-    const cookieName = '__Secure-studio-preview-' + id;
-    const cookie = request.headers
-      .get('Cookie')
-      ?.split(';')
-      .map((v) => v.trim())
-      .find((v) => v.startsWith(cookieName + '='))
-      ?.slice(cookieName.length + 1);
-    const existing = cookie ? this.cookies.get(cookie) : undefined;
-    let authorized = false;
+    if (!entry || entry.owner !== session.owner) return forbidden();
     try {
-      authorized =
-        !!existing &&
-        existing.id === id &&
-        this.sessions.client(existing.client).owner === entry.owner;
+      if (path === '/revision') {
+        const current = await readDraftPreview(entry.directory);
+        return Response.json(current.info, {
+          headers: {
+            ...headers,
+            'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+          },
+        });
+      }
+      const artifact = /^\/artifacts\/([a-f0-9]{64})$/.exec(path);
+      if (artifact) {
+        const current = await readDraftPreview(entry.directory);
+        if (artifact[1] !== current.info.artifactHash) return notFound();
+        return new Response(new Uint8Array(current.bytes), {
+          headers: {
+            ...headers,
+            'Content-Type': 'application/octet-stream',
+            'Content-Security-Policy': "default-src 'none'; sandbox",
+          },
+        });
+      }
+      const assetMatch = /^\/assets\/([a-f0-9]{64})$/.exec(path);
+      if (assetMatch) {
+        const asset = (await readAssets(entry.directory)).assets.find(
+          (item) => item.hash === assetMatch[1],
+        );
+        if (!asset) return notFound();
+        const bytes = await assetBytes(entry.directory, asset);
+        return new Response(new Uint8Array(bytes), {
+          headers: {
+            ...headers,
+            'Content-Type': asset.mime,
+            'Content-Security-Policy': "default-src 'none'; sandbox",
+          },
+        });
+      }
+      return notFound();
     } catch {
-      /* expired */
+      return new Response('Private preview is unavailable.', { status: 400, headers });
     }
-    const access = url.searchParams.get('access');
-    if (access) {
-      const grant = this.grants.get(access);
-      this.grants.delete(access);
-      if (!grant || grant.id !== id || grant.expires < Date.now()) {
-        if (!authorized) return denied();
-        url.searchParams.delete('access');
-        return new Response(null, { status: 302, headers: { ...headers, Location: url.href } });
-      }
-      try {
-        if (this.sessions.client(grant.client).owner !== entry.owner) return denied();
-      } catch {
-        return denied();
-      }
-      for (const [key, value] of this.cookies) {
-        try {
-          this.sessions.client(value.client);
-          if (value.client === grant.client && value.id === id) this.cookies.delete(key);
-        } catch {
-          this.cookies.delete(key);
-        }
-      }
-      if (this.cookies.size >= 512) return denied();
-      const cookie = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
-      this.cookies.set(cookie, { id, client: grant.client });
-      url.searchParams.delete('access');
-      return new Response(null, {
-        status: 302,
-        headers: {
-          ...headers,
-          Location: url.href,
-          'Set-Cookie': `${cookieName}=${cookie}; Path=/api/studio/preview/${id}/; HttpOnly; Secure; SameSite=Strict; Max-Age=28800`,
-        },
-      });
-    }
-    if (!authorized) return denied();
-    // No manager, workshop, arbitrary path or mutation can enter the preview proxy.
-    if (
-      !/^\/(?:runtime\.js|revision|artifacts\/[a-f0-9]{64}|[a-f0-9]{64}(?:\.[a-z0-9]+)?)?$/.test(
-        path,
-      )
-    )
-      return denied();
-    const response = await entry.server.fetch(
-      new Request(new URL(path, entry.server.url), { signal: request.signal }),
-    );
-    const resultHeaders = new Headers(response.headers);
-    for (const [key, value] of Object.entries(headers)) resultHeaders.set(key, value);
-    if (path === '/revision' && response.ok) {
-      const revision = await response.json();
-      revision.servers = revision.servers.map((s: string) =>
-        s === entry.server.url.origin ? `${this.origin}/api/studio/preview/${id}` : s,
-      );
-      return Response.json(revision, { headers: resultHeaders });
-    }
-    return new Response(response.body, { status: response.status, headers: resultHeaders });
   }
   close() {
-    for (const entry of this.previews.values()) entry.server.stop(true);
     this.previews.clear();
-    this.grants.clear();
-    this.cookies.clear();
   }
 }

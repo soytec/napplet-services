@@ -6,7 +6,6 @@ import { run } from './process';
 import { defaultSteps, providers, type Provider } from './connections-model';
 import { regularFile } from '../../packages/publish/src/project';
 import { reasoningLimits } from './types';
-import { agentCheckTool } from './agent-check';
 import { workspaceMap } from './agent-context';
 
 export const inferenceTimeoutMs = 10 * 60_000;
@@ -38,7 +37,6 @@ export type Agent = {
     session: string | undefined,
     signal: AbortSignal,
     emit: (event: AgentEvent) => void,
-    execution?: { browserBuild: boolean; check?: (signal?: AbortSignal) => Promise<string> },
   ) => Promise<void>;
 };
 
@@ -118,7 +116,6 @@ export async function openCodeAgent(options: {
   provider?: Provider;
   endpoint?: string;
   steps?: number;
-  browserBuild?: boolean;
   env: NodeJS.ProcessEnv;
 }): Promise<Agent> {
   const { directory, executable, model, key } = options;
@@ -202,9 +199,7 @@ export async function openCodeAgent(options: {
                 'soyli run test:guidance',
                 'soyli run test:conformance',
                 'soyli check',
-              ]
-                .filter((pattern) => !options.browserBuild || !pattern.startsWith('soyli '))
-                .map((pattern) => [pattern, 'allow']),
+              ].map((pattern) => [pattern, 'allow']),
             ),
           },
           external_directory: 'deny',
@@ -228,7 +223,7 @@ export async function openCodeAgent(options: {
   };
   return {
     model,
-    async run(cwd, prompt, session, signal, emit, execution) {
+    async run(cwd, prompt, session, signal, emit) {
       const guidance: string[] = [];
       for (const path of [
         'docs/napplet-space.md',
@@ -253,18 +248,7 @@ export async function openCodeAgent(options: {
         );
       let reportedError: unknown;
       let finishReason: AgentFinishReason | undefined;
-      if (options.browserBuild && !execution?.check)
-        throw new DiagnosticError('STUDIO_BROWSER_TOOL', 'The browser check tool is unavailable.', {
-          recovery: 'Restart Studio with the matching worker version, or use native checks.',
-        });
-      const checker = execution?.check ? await agentCheckTool(execution.check) : undefined;
       try {
-        if (checker) {
-          const configured = await Bun.file(config).json();
-          configured.mcp = { studio: checker.config };
-          configured.permission.studio_check = 'allow';
-          await writeFile(config, JSON.stringify(configured), { mode: 0o600 });
-        }
         await run(
           [
             executable,
@@ -322,8 +306,6 @@ export async function openCodeAgent(options: {
       } catch (error) {
         // Structured provider errors carry the useful cause; stdout is intentionally omitted.
         throw reportedError ?? error;
-      } finally {
-        await checker?.close();
       }
     },
   };

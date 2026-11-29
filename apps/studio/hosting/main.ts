@@ -1,10 +1,8 @@
 import { mkdir, readFile, writeFile, chmod, lstat } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { z } from 'zod';
-import { PrivateKeySigner, ApplesauceRelayPool } from '@contextvm/sdk';
-import { OwnerStudios, connectStudioControl } from './control';
+import { OwnerStudios } from './owners';
 import { StudioSessions } from './sessions';
-import { StudioTransfers } from './transfers';
 import { StudioRequests } from './requests';
 import { HostedPreviews } from './previews';
 import { ContainerJobs } from './container';
@@ -19,15 +17,17 @@ const configSchema = z
     origin: z.url().refine((v) => new URL(v).origin === v && v.startsWith('https://')),
     port: z.number().int().min(1024).max(65535),
     directory: z.string().startsWith('/'),
-    libraryRoot: z.string().startsWith('/'),
+    // Legacy fields accepted for backward compatibility with existing operator configs and ignored.
+    libraryRoot: z.string().startsWith('/').optional(),
     soyli: z.array(z.string().min(1)).min(1),
     image: z.string().regex(/^sha256:[a-f0-9]{64}$/),
     profile: z.enum(['standard', 'legacy-x64']),
     relays: z
       .array(z.url().refine((v) => new URL(v).protocol === 'wss:' && new URL(v).port === ''))
       .min(1)
-      .max(3),
-    controlRelay: z.literal('ws://127.0.0.1:19351'),
+      .max(3)
+      .optional(),
+    controlRelay: z.literal('ws://127.0.0.1:19351').optional(),
     admitted: z
       .array(z.string().regex(/^(?:\*|[a-f0-9]{64})$/))
       .min(1)
@@ -61,10 +61,9 @@ export async function startHostedStudio(value: unknown) {
     if (bytes.length !== 32) throw new Error('Invalid Studio secret length.');
     return bytes;
   };
-  const [masterKey, key] = await Promise.all([secret('vault.key'), secret('cvm.key')]);
-  const signer = new PrivateKeySigner(key.toString('hex'));
-  const provider = { pubkey: await signer.getPublicKey(), relays: config.relays };
+  const masterKey = await secret('vault.key');
   let registry: OwnerStudios;
+  let httpHandler: ReturnType<typeof studioHttp> | undefined;
   const sessions = new StudioSessions(
     config.origin,
     (owner) => config.admitted.includes('*') || config.admitted.includes(owner),
@@ -74,9 +73,11 @@ export async function startHostedStudio(value: unknown) {
         ?.deactivate(owner)
         .catch(() => console.error('Studio session cleanup failed; inspect the service.'));
     },
+    (sessionId) => {
+      httpHandler?.closeSession(sessionId);
+    },
   );
-  const transfers = new StudioTransfers(),
-    previews = new HostedPreviews(config.origin, sessions);
+  const previews = new HostedPreviews(config.origin, sessions);
   const requests = new StudioRequests(join(directory, 'requests.sqlite'));
   const jobs = new StudioQueue(new ContainerJobs(config.image, undefined, config.profile));
   const ownersDirectory = join(directory, 'owners');
@@ -90,38 +91,32 @@ export async function startHostedStudio(value: unknown) {
         soyli: config.soyli,
         jobs,
         masterKey,
-        browserLibraryRoot: config.libraryRoot,
         networkPolicy: config.networkPolicy,
         preview: (root) => previews.open(owner.slice(6), root),
       });
       return opened.studio;
     },
     {
-      transfers,
       requests,
-      previews,
-      resolveOwner: (actor) => sessions.client(actor).owner,
       beforeMutation: (owner) => studioCapacity(ownersDirectory, owner),
     },
   );
-  const relayHandler = new ApplesauceRelayPool([config.controlRelay]);
-  const control = await connectStudioControl(registry, { signer, relayHandler });
-  const http = studioHttp({ origin: config.origin, provider, sessions, transfers });
+  httpHandler = studioHttp({ origin: config.origin, sessions, registry, previews });
   const listener = Bun.serve({
     hostname: '127.0.0.1',
     port: config.port,
     maxRequestBodySize: 32 * 1024 * 1024,
     idleTimeout: 60,
-    fetch(request) {
+    fetch(request, server) {
       // Caddy owns TLS; do not trust a client-supplied Host or forwarded origin.
       const local = new URL(request.url);
       if (local.pathname === '/health' && request.method === 'GET')
-        return Response.json({ status: 'ready', profile: config.profile });
+        return Response.json({ status: 'ready', profile: config.profile, transport: 'https-sse' });
+      if (local.pathname === '/api/studio/events' && request.method === 'GET')
+        server.timeout(request, 0);
       const canonical = new URL(local.pathname + local.search, config.origin);
       const translated = new Request(canonical, request);
-      return local.pathname.startsWith('/api/studio/preview/')
-        ? previews.fetch(translated)
-        : http(translated);
+      return httpHandler!.fetch(translated);
     },
     error() {
       return Response.json(
@@ -133,13 +128,12 @@ export async function startHostedStudio(value: unknown) {
   const sweep = setInterval(() => sessions.sweep(), 30000);
   let closing: Promise<void> | undefined;
   return {
-    provider,
     port: listener.port,
     close() {
       return (closing ??= (async () => {
         clearInterval(sweep);
+        httpHandler?.close();
         await listener.stop(true);
-        await control.close();
         await registry.close();
         previews.close();
       })());
@@ -153,9 +147,7 @@ if (import.meta.main) {
     const path = process.argv[2];
     if (!path) throw new Error('Usage: bun apps/studio/hosting/main.ts <operator-config.json>');
     const host = await startHostedStudio(JSON.parse(await readFile(path, 'utf8')));
-    console.log(
-      `Hosted Studio ready on loopback port ${host.port}; encrypted control ${host.provider.pubkey}`,
-    );
+    console.log(`Hosted Studio ready on loopback port ${host.port} (NIP-98 HTTPS + SSE)`);
     for (const signal of ['SIGINT', 'SIGTERM'] as const)
       process.once(signal, () => {
         void host.close().then(() => process.exit(0));

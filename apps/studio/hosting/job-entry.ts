@@ -1,17 +1,24 @@
 // Bundled into the image. Project code and its commands only execute in the container.
-import { cp, mkdir } from 'node:fs/promises';
+import { appendFile, mkdir, symlink } from 'node:fs/promises';
 import { openCodeAgent, type AgentEvent } from '../agent';
 import { providers, type Provider } from '../connections-model';
 import { run } from '../process';
-import { workspaceFiles } from './workspace';
 import { withJobDeadline } from './job-deadline';
 import { selectToolchainProfile } from './toolchain-profile';
 
 import { diagnose, formatDiagnostic } from '../../../packages/diagnostics/src';
 
+export async function linkToolchainNodeModules(
+  workspace: string,
+  profile: string | null,
+) {
+  // Exclude node_modules without a trailing slash so Git ignores a symlinked directory too.
+  await appendFile(workspace + '/.git/info/exclude', '\nnode_modules\n');
+  if (profile) await symlink(profile + '/node_modules', workspace + '/node_modules');
+}
+
 async function main(context: any, signal: AbortSignal) {
   const profile = await selectToolchainProfile('/workspace');
-  if (profile) await cp(profile + '/node_modules', '/workspace/node_modules', { recursive: true });
   // A throwaway Git repository supports soyLI inspection. It never replaces the real history.
   const env = { ...process.env, PATH: '/usr/local/bin:/usr/bin:/bin' };
   await mkdir('/tmp/home', { recursive: true });
@@ -39,6 +46,7 @@ async function main(context: any, signal: AbortSignal) {
       signal,
       operation: 'prepare isolated source inspection',
     });
+  await linkToolchainNodeModules('/workspace', profile);
 
   if (context.operation === 'agent') {
     const connection = context.connection as { provider: Provider; model: string; steps: number };
@@ -70,7 +78,6 @@ async function main(context: any, signal: AbortSignal) {
         model: provider + '/' + connection.model,
         key: '',
         steps: connection.steps,
-        browserBuild: !!context.browserBuild,
         endpoint: proxy.url.origin,
         env,
       });
@@ -82,22 +89,6 @@ async function main(context: any, signal: AbortSignal) {
         (event: AgentEvent) => {
           if (event.type !== 'session') console.log('SOY_AGENT:' + JSON.stringify(event));
         },
-        {
-          browserBuild: !!context.browserBuild,
-          check: context.browserBuild
-            ? async () => {
-                const response = await fetch('http://studio/check', {
-                  unix: '/input/build.sock',
-                  method: 'POST',
-                  body: JSON.stringify(await workspaceFiles('/workspace')),
-                  signal: AbortSignal.any([signal, AbortSignal.timeout(150000)]),
-                });
-                const { result } = await response.json();
-                if (typeof result !== 'string') throw new Error('Invalid browser check response.');
-                return result;
-              }
-            : undefined,
-        },
       );
     } finally {
       await proxy.stop(true);
@@ -105,7 +96,7 @@ async function main(context: any, signal: AbortSignal) {
   } else if (context.operation === 'setup') {
     console.log(
       profile
-        ? 'Pinned dependencies available in the isolated workspace.'
+        ? 'Pinned dependencies linked read-only in the isolated workspace.'
         : 'Standalone HTML ready; no dependencies to install.',
     );
   } else if (context.operation === 'command') {
@@ -122,13 +113,15 @@ async function main(context: any, signal: AbortSignal) {
     console.log(output);
   } else throw new Error('Unsupported isolated job.');
 }
-await (async () => {
-  const { context, timeoutMs } = await Bun.file('/input/input.json').json();
-  await withJobDeadline(timeoutMs, (signal) => main(context, signal));
-})().catch((error) => {
-  const diagnostic = diagnose(error, 'execute isolated project');
-  if (diagnostic.code === 'STUDIO_TIMEOUT') console.log('SOY_JOB_TIMEOUT');
-  if (diagnostic.code === 'STUDIO_PROFILE') console.log('SOY_JOB_PROFILE');
-  console.error(formatDiagnostic(diagnostic));
-  process.exitCode = 1;
-});
+if (import.meta.main) {
+  await (async () => {
+    const { context, timeoutMs } = await Bun.file('/input/input.json').json();
+    await withJobDeadline(timeoutMs, (signal) => main(context, signal));
+  })().catch((error) => {
+    const diagnostic = diagnose(error, 'execute isolated project');
+    if (diagnostic.code === 'STUDIO_TIMEOUT') console.log('SOY_JOB_TIMEOUT');
+    if (diagnostic.code === 'STUDIO_PROFILE') console.log('SOY_JOB_PROFILE');
+    console.error(formatDiagnostic(diagnostic));
+    process.exitCode = 1;
+  });
+}

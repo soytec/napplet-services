@@ -4,8 +4,7 @@ set -euo pipefail
 image=${1:?exact local image ID required}
 profile=${2:?standard or legacy-x64 required}
 origin=${3:?canonical HTTPS shell origin required}
-relay=${4:?public WSS relay required}
-shift 4
+shift 3
 [[ $EUID == 0 && $image =~ ^sha256:[a-f0-9]{64}$ ]] || exit 2
 [[ $profile == standard || $profile == legacy-x64 ]] || exit 2
 [[ $# -gt 0 ]] || { echo 'Pass the host IPv4 DNS resolver addresses.' >&2; exit 2; }
@@ -25,26 +24,19 @@ usermod -aG docker napplet-studio
 uid=$(id -u napplet-studio)
 install -d -m 755 /etc/napplet-space /usr/local/libexec
 # Validate the full operator contract and egress text before allocating storage.
-export STUDIO_INSTALL_IMAGE="$image" STUDIO_INSTALL_PROFILE="$profile" STUDIO_INSTALL_ORIGIN="$origin" STUDIO_INSTALL_RELAY="$relay"
+export STUDIO_INSTALL_IMAGE="$image" STUDIO_INSTALL_PROFILE="$profile" STUDIO_INSTALL_ORIGIN="$origin"
 python3 - "$config.next" <<'PY'
 import json,os,sys,urllib.parse
-origin=os.environ['STUDIO_INSTALL_ORIGIN'];relay=os.environ['STUDIO_INSTALL_RELAY']
-for value,scheme in [(origin,'https'),(relay,'wss')]:
- u=urllib.parse.urlsplit(value)
- assert u.scheme==scheme and u.hostname and '.' in u.hostname and not u.username and not u.password and not u.port and not u.query and not u.fragment
-assert origin==urllib.parse.urlunsplit(('https',urllib.parse.urlsplit(origin).netloc,'','',''))
+origin=os.environ['STUDIO_INSTALL_ORIGIN']
+u=urllib.parse.urlsplit(origin)
+assert u.scheme=='https' and u.hostname and '.' in u.hostname and not u.username and not u.password and not u.port and not u.query and not u.fragment
+assert origin==urllib.parse.urlunsplit(('https',u.netloc,'','',''))
 image=os.environ['STUDIO_INSTALL_IMAGE'];profile=os.environ['STUDIO_INSTALL_PROFILE']
-value=dict(origin=origin,port=19352,directory='/var/lib/napplet-studio/data',libraryRoot='/opt/napplet-space/studio-libraries/'+image[7:],soyli=['/opt/napplet-space/current/bin/bun','--no-env-file','/opt/napplet-space/current/apps/cli/src/index.ts'],image=image,profile=profile,relays=[relay],controlRelay='ws://127.0.0.1:19351',admitted=['*'],networkPolicy='public-https-only')
+value=dict(origin=origin,port=19352,directory='/var/lib/napplet-studio/data',soyli=['/opt/napplet-space/current/bin/bun','--no-env-file','/opt/napplet-space/current/apps/cli/src/index.ts'],image=image,profile=profile,admitted=['*'],networkPolicy='public-https-only')
 with open(sys.argv[1],'x') as f: json.dump(value,f,indent=2)
 PY
 "$app_root/current/bin/bun" "$source_root/apps/studio/hosting/egress.ts" "$uid" "$@" > /etc/napplet-space/studio.nft.next
 nft --check -f /etc/napplet-space/studio.nft.next
-library="$app_root/studio-libraries/${image#sha256:}"
-[[ ! -e $library ]] || { echo 'Library destination already exists; inspect it.' >&2; exit 1; }
-install -d -m 755 "$library/node_modules/@napplet"
-# Export just the trusted compiler libraries; no container executes project input here.
-docker run --rm --pull=never --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --user=1000:1000 --entrypoint=/bin/sh "$image" -ec 'cd "$(dirname "$(readlink -f /opt/profile/node_modules/@napplet/sdk)")"; exec tar -ch sdk nap core' | tar -xf - -C "$library/node_modules/@napplet"
-chmod -R a+rX "$library"
 fallocate -l 1G "$app_root/studio-volume.ext4"
 chmod 600 "$app_root/studio-volume.ext4"
 mkfs.ext4 -q -m 0 "$app_root/studio-volume.ext4"

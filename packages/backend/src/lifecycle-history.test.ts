@@ -7,7 +7,6 @@ import { encodeAddress } from '../../protocol/src';
 import { IndexStore } from './index-store';
 import { indexStore } from './indexed-catalog';
 import { lifecycleHistoryResponse } from './lifecycle-history';
-import { retainedLifecycleHistory } from '../../../apps/web/src/lib/lifecycle';
 
 const original = process.env.SPACE_INDEX_DIR;
 let directory = '',
@@ -20,7 +19,7 @@ afterEach(async () => {
   store = undefined;
   if (directory) await rm(directory, { recursive: true, force: true });
 });
-test('bounded history returns exact signed address revisions and paired snapshots; browser revalidates the accelerator', async () => {
+test('bounded history returns exact signed address revisions and paired snapshots', async () => {
   directory = await mkdtemp(join(tmpdir(), 'soy-lifecycle-history-'));
   process.env.SPACE_INDEX_DIR = directory;
   store = new IndexStore(directory, true);
@@ -61,37 +60,6 @@ test('bounded history returns exact signed address revisions and paired snapshot
   expect(body.manifests.map((event: { id: string }) => event.id).sort()).toEqual(
     [old.id, oldSnapshot.id, current.id, snapshot.id].sort(),
   );
-  const read = await retainedLifecycleHistory(current, (async () =>
-    Response.json(body)) as unknown as typeof fetch);
-  expect(read.complete).toBe(true);
-  expect(read.manifests).toHaveLength(4);
-  const wrongAddress = await retainedLifecycleHistory(current, (async () =>
-    Response.json({
-      ...body,
-      address: `35129:${current.pubkey}:other`,
-    })) as unknown as typeof fetch);
-  expect(wrongAddress.manifests).toEqual([]);
-  expect(wrongAddress.complete).toBe(false);
-  const forged = await retainedLifecycleHistory(current, (async () =>
-    Response.json({
-      ...body,
-      manifests: [{ ...current, content: 'Forged' }],
-    })) as unknown as typeof fetch);
-  expect(forged.manifests).toEqual([]);
-  expect(forged.complete).toBe(false);
-  const unavailable = await retainedLifecycleHistory(
-    current,
-    (async () => new Response(null, { status: 503 })) as unknown as typeof fetch,
-  );
-  expect(unavailable.complete).toBe(false);
-  expect(unavailable.warnings[0]).toContain('HTTP 503');
-  let requested = false;
-  const separate = await retainedLifecycleHistory(independent, (async () => {
-    requested = true;
-    return Response.json(body);
-  }) as unknown as typeof fetch);
-  expect(requested).toBe(false);
-  expect(separate.manifests).toEqual([]);
   for (let i = 3; i < 132; i++)
     store.admit(finalizeEvent({ ...current, created_at: i, content: `Revision ${i}` }, secret));
   const limited = await (

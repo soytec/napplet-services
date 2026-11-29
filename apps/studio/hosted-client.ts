@@ -1,22 +1,46 @@
-import { PrivateKeySigner } from '@contextvm/sdk/signer';
 import type { EventTemplate, NostrEvent } from 'nostr-tools';
-import { CvmConnection, validateProvider } from '../../packages/multiplayer/src/client';
 import { sha256 } from '../../packages/protocol/src/artifact';
 import type { StudioClient } from './local-client';
+import type { StudioStreamEvent } from './types';
 
 type Account = {
   pubkey: string;
   currentPubkey: () => string | undefined;
   sign: (pubkey: string, template: EventTemplate) => Promise<NostrEvent>;
 };
-/** The shell signs one authorization. A tab-only ephemeral key handles encrypted
- * control calls; it never gains permission to sign publications for the account. */
+
+export function parseSseChunk(
+  buffer: string,
+  emit: (event: StudioStreamEvent) => void,
+): string {
+  const normalized = buffer.replace(/\r\n/g, '\n');
+  const blocks = normalized.split('\n\n');
+  const remainder = blocks.pop() ?? '';
+  for (const block of blocks) {
+    const dataLines: string[] = [];
+    for (const line of block.split('\n')) {
+      if (!line || line.startsWith(':')) continue;
+      if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+    }
+    if (!dataLines.length) continue;
+    const parsed = JSON.parse(dataLines.join('\n')) as StudioStreamEvent;
+    if (parsed && typeof parsed === 'object' && typeof parsed.type === 'string') emit(parsed);
+  }
+  return remainder;
+}
+
+/** The shell signs one NIP-98 kind-27235 authorization to mint a tab-scoped Bearer session.
+ * All workspace operations, binary uploads, previews and live SSE events flow directly over HTTPS.
+ * Publication signing remains a separate exact-event request to the selected shell account. */
 export function hostedStudioClient(
   origin: string,
   account: Account,
+  fetchImpl: (input: string | URL | Request, init?: RequestInit) => Promise<Response> = globalThis.fetch,
 ): StudioClient & { close: () => Promise<void> } {
-  if (new URL(origin).protocol !== 'https:') throw new Error('Hosted Studio requires HTTPS.');
-  let session: { token: string; expires: number; cvm: CvmConnection } | undefined;
+  const parsedOrigin = new URL(origin);
+  if (parsedOrigin.protocol !== 'https:' || parsedOrigin.origin !== origin)
+    throw new Error('Hosted Studio requires a canonical HTTPS origin.');
+  let session: { token: string; expires: number } | undefined;
   let pending: Promise<void> | undefined;
   let closed = false;
   let connectionError: Error | undefined;
@@ -31,17 +55,7 @@ export function hostedStudioClient(
     if (session && session.expires > Date.now()) return;
     if (session) throw new Error('Your Studio session expired. Reconnect before continuing.');
     await (pending ??= (async () => {
-      const config = await fetch(origin + '/api/studio/config', {
-        signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(10000)]),
-        cache: 'no-store',
-      });
-      if (!config.ok) throw new Error('Hosted Studio is unavailable. Try again shortly.');
-      const provider = validateProvider((await config.json()).provider);
-      const signer = new PrivateKeySigner();
-      const body = JSON.stringify({
-        client: await signer.getPublicKey(),
-        nonce: crypto.randomUUID(),
-      });
+      const body = JSON.stringify({ nonce: crypto.randomUUID() });
       const url = origin + '/api/studio/session';
       const event = await account.sign(account.pubkey, {
         kind: 27235,
@@ -54,29 +68,37 @@ export function hostedStudioClient(
         ],
       });
       assertAccount();
-      const response = await fetch(url, {
+      const response = await fetchImpl(url, {
         method: 'POST',
         body,
         headers: {
           'Content-Type': 'application/json',
           Authorization: 'Nostr ' + btoa(JSON.stringify(event)),
         },
+        cache: 'no-store',
+        credentials: 'omit',
+        redirect: 'error',
+        referrerPolicy: 'no-referrer',
         signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(10000)]),
       });
-      const grant = await response.json();
+      const grant = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(grant.error ?? 'Could not authorize Studio.');
       if (!/^[a-f0-9]{64}$/.test(grant.token) || !Number.isSafeInteger(grant.expires))
         throw new Error('Invalid Studio session.');
       if (closed || account.currentPubkey() !== account.pubkey) {
-        await fetch(url, {
+        await fetchImpl(url, {
           method: 'DELETE',
           headers: { Authorization: 'Bearer ' + grant.token },
+          cache: 'no-store',
+          credentials: 'omit',
+          redirect: 'error',
+          referrerPolicy: 'no-referrer',
           signal: AbortSignal.timeout(5000),
           keepalive: true,
         }).catch(() => {});
         assertAccount();
       }
-      session = { ...grant, cvm: new CvmConnection(provider, signer) };
+      session = { token: grant.token, expires: grant.expires };
     })()
       .catch((error) => {
         connectionError = error instanceof Error ? error : new Error('Could not connect Studio.');
@@ -86,98 +108,141 @@ export function hostedStudioClient(
         pending = undefined;
       }));
   };
-  const http = async (path: string, init: RequestInit = {}) => {
+  const authenticatedFetch = async (target: string, init: RequestInit = {}): Promise<Response> => {
+    const resolved = new URL(target, origin);
+    if (resolved.origin !== origin || !resolved.pathname.startsWith('/api/studio/'))
+      throw new Error('Hosted Studio requests must stay on the Studio API origin.');
     await connect();
     assertAccount();
-    const response = await fetch(origin + '/api/studio/' + path, {
+    const response = await fetchImpl(resolved.href, {
       ...init,
       headers: { ...init.headers, Authorization: 'Bearer ' + session!.token },
       cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
       signal: AbortSignal.any([lifetime.signal, init.signal ?? AbortSignal.timeout(30000)]),
     });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.error ?? 'Private Studio transfer failed.');
-    }
     assertAccount();
     return response;
   };
-  const put = async (bytes: Blob, signal?: AbortSignal) =>
-    (
-      await (
-        await http('transfers', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/octet-stream' },
-          body: bytes,
-          signal,
-        })
-      ).json()
-    ).id as string;
-  const call = async (path: string, body?: unknown, upload?: string): Promise<Response> => {
-    await connect();
-    assertAccount();
-    if (body !== undefined && new TextEncoder().encode(JSON.stringify(body)).length > 10000) {
-      upload = await put(new Blob([JSON.stringify(body)]));
-      body = undefined;
-    }
-    const result = await session!.cvm.request(
-      'tools/call',
-      {
-        name: 'soy_studio_call',
-        arguments: {
-          requestId: crypto.randomUUID(),
-          createdAt: Date.now(),
-          path,
-          ...(body !== undefined ? { body } : {}),
-          ...(upload ? { upload } : {}),
-        },
-      },
-      25000,
-    );
-    assertAccount();
-    const text = (result.content as { type: string; text?: string }[])?.find(
-      (c) => c.type === 'text',
-    )?.text;
-    if (!text) throw new Error('Studio returned an invalid response.');
-    const reply = JSON.parse(text);
-    if (result.isError) throw new Error(reply.message ?? 'Studio could not complete that action.');
-    if (reply.transfer) {
-      if (!/^[a-f0-9-]{36}$/.test(reply.transfer)) throw new Error('Invalid private transfer.');
-      const response = await http('transfers/' + reply.transfer);
-      const bytes = await response.arrayBuffer();
-      // Consumption is explicit; retrying the CVM read can create a fresh transfer.
-      await http('transfers/' + reply.transfer, { method: 'DELETE' });
-      return new Response(bytes, {
-        status: reply.status,
-        headers: {
-          'Content-Type': response.headers.get('content-type') ?? 'application/octet-stream',
-        },
-      });
-    }
-    return Response.json(reply.value, { status: reply.status });
-  };
   const api = async <T>(path: string, body?: unknown): Promise<T> => {
-    const response = await call(path, body);
-    const result = await response.json();
+    const response = await authenticatedFetch(origin + '/api/studio/' + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      ...(body !== undefined
+        ? {
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Request-ID': crypto.randomUUID(),
+              'X-Request-Time': String(Date.now()),
+            },
+            body: JSON.stringify(body),
+          }
+        : {}),
+    });
+    const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error ?? 'Studio could not complete that action.');
-    return result;
+    return result as T;
+  };
+  const subscribe: NonNullable<StudioClient['subscribe']> = (onEvent, onError) => {
+    let active = true;
+    let attempt = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let current = new AbortController();
+    const stop = () => {
+      active = false;
+      clearTimeout(retryTimer);
+      current.abort();
+    };
+    const stream = async () => {
+      while (active && !closed) {
+        current = new AbortController();
+        const signal = AbortSignal.any([lifetime.signal, current.signal]);
+        try {
+          await connect();
+          assertAccount();
+          const response = await fetchImpl(origin + '/api/studio/events', {
+            method: 'GET',
+            headers: {
+              Authorization: 'Bearer ' + session!.token,
+              Accept: 'text/event-stream',
+            },
+            cache: 'no-store',
+            credentials: 'omit',
+            redirect: 'error',
+            referrerPolicy: 'no-referrer',
+            signal,
+          });
+          if (response.status === 401 || response.status === 403) {
+            const payload = await response.json().catch(() => ({}));
+            if (active)
+              onError?.(
+                new Error(payload.error ?? 'Reconnect Studio using the selected shell account.'),
+              );
+            return;
+          }
+          if (!response.ok || !response.body)
+            throw new Error('Studio event stream unavailable.');
+          attempt = 0;
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          try {
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done || !active) break;
+              buffer = parseSseChunk(
+                buffer + decoder.decode(value, { stream: true }),
+                (event) => {
+                  if (active) onEvent(event);
+                },
+              );
+            }
+          } finally {
+            await reader.cancel().catch(() => {});
+          }
+        } catch (error) {
+          if (!active || closed || signal.aborted) return;
+          const err = error instanceof Error ? error : new Error('Studio event stream disconnected.');
+          onError?.(err);
+          if (connectionError) return;
+        }
+        if (!active || closed) return;
+        const delay = Math.min(500 * 2 ** Math.min(attempt++, 4), 5000);
+        await new Promise<void>((resolve) => {
+          retryTimer = setTimeout(resolve, delay);
+        });
+      }
+    };
+    void stream();
+    return stop;
   };
   return {
     mode: 'hosted',
     api,
     url: (path) => origin + '/api/studio/' + path,
     token: () => session?.token ?? '',
+    fetch: authenticatedFetch,
+    subscribe,
     media: async (path) => {
-      const response = await call(path);
+      const response = await authenticatedFetch(origin + '/api/studio/' + path);
       if (!response.ok) throw new Error('Could not load this draft’s media.');
       return response.blob();
     },
     upload: async (path, metadata, file, progress, signal) => {
       progress(0);
-      const upload = await put(file, signal);
-      progress(90);
-      const response = await call(path, metadata, upload);
-      const value = await response.json();
+      const response = await authenticatedFetch(origin + '/api/studio/' + path, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Asset-Info': encodeURIComponent(JSON.stringify(metadata)),
+          'X-Request-ID': crypto.randomUUID(),
+          'X-Request-Time': String(Date.now()),
+        },
+        body: file,
+        signal,
+      });
+      const value = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(value.error ?? 'Asset import failed.');
       progress(100);
       return value;
@@ -189,15 +254,16 @@ export function hostedStudioClient(
       const active = session;
       session = undefined;
       if (active) {
-        // Start keepalive revocation synchronously, before an unload can suspend
-        // this page while the relay transport is closing.
-        const revoke = fetch(origin + '/api/studio/session', {
+        await fetchImpl(origin + '/api/studio/session', {
           method: 'DELETE',
           headers: { Authorization: 'Bearer ' + active.token },
+          cache: 'no-store',
+          credentials: 'omit',
+          redirect: 'error',
+          referrerPolicy: 'no-referrer',
           signal: AbortSignal.timeout(5000),
           keepalive: true,
         }).catch(() => {});
-        await Promise.allSettled([revoke, active.cvm.close()]);
       }
     },
   };

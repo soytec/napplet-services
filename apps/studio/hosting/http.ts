@@ -1,17 +1,33 @@
-import { z } from 'zod';
+import { MAX_ASSET_BYTES } from '../../../packages/assets/src';
 import { readBytes } from '../../../packages/client/src/bytes';
-import { diagnose } from '../../../packages/diagnostics/src';
+import { DiagnosticError, diagnose } from '../../../packages/diagnostics/src';
+import type { StudioStreamEvent } from '../types';
 import type { StudioSessions } from './sessions';
-import type { StudioTransfers } from './transfers';
-import type { BackendProvider } from '../../../packages/multiplayer/src/client';
+import type { OwnerStudios } from './owners';
+import type { HostedPreviews } from './previews';
 
-/** HTTPS carries only account authorization and private binary transfers.
- * Editing/build/signing/publication commands use encrypted CVM. */
+const encoder = new TextEncoder();
+
+function sseFrame(event: StudioStreamEvent) {
+  return encoder.encode(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+}
+
+function errorStatus(code: string) {
+  if (code === 'STUDIO_AUTH') return 401;
+  if (code === 'STUDIO_ACCESS') return 403;
+  if (code === 'STUDIO_REPLAY' || code === 'STUDIO_BUSY') return 409;
+  if (code === 'STUDIO_RATE') return 429;
+  if (code === 'STUDIO_CAPACITY') return 503;
+  return 400;
+}
+
+/** Direct NIP-98 HTTPS + Bearer session + SSE event stream for Hosted Studio. */
 export function studioHttp(options: {
   origin: string;
-  provider: BackendProvider;
   sessions: StudioSessions;
-  transfers: StudioTransfers;
+  registry: OwnerStudios;
+  previews?: HostedPreviews;
+  heartbeatMs?: number;
 }) {
   const headers = {
     'Cache-Control': 'no-store',
@@ -22,7 +38,25 @@ export function studioHttp(options: {
   let authorizations = 0,
     windowStart = Date.now(),
     uploads = 0;
-  return async (request: Request) => {
+  const activeStreams = new Map<string, Set<{ owner: string; close: () => void }>>();
+  let totalStreams = 0;
+
+  const ownerStreamCount = (owner: string) => {
+    let count = 0;
+    for (const set of activeStreams.values())
+      for (const entry of set) if (entry.owner === owner) count++;
+    return count;
+  };
+  const closeSession = (sessionId: string) => {
+    const set = activeStreams.get(sessionId);
+    if (!set) return;
+    for (const entry of [...set]) entry.close();
+  };
+  const closeAllStreams = () => {
+    for (const sessionId of [...activeStreams.keys()]) closeSession(sessionId);
+  };
+
+  const fetch = async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     const json = (value: unknown, status = 200) => Response.json(value, { status, headers });
     if (
@@ -31,9 +65,11 @@ export function studioHttp(options: {
       request.headers.get('Sec-Fetch-Site') === 'cross-site'
     )
       return json({ error: 'Forbidden origin.' }, 403);
+    if (options.previews && url.pathname.startsWith('/api/studio/preview/'))
+      return options.previews.fetch(request);
     try {
       if (url.pathname === '/api/studio/config' && request.method === 'GET')
-        return json({ provider: options.provider });
+        return json({ mode: 'hosted', transport: 'https-sse' });
       if (url.pathname === '/api/studio/session' && request.method === 'POST') {
         if (Date.now() - windowStart > 60000) {
           windowStart = Date.now();
@@ -48,48 +84,197 @@ export function studioHttp(options: {
         );
         return json({ token: session.token, expires: session.expires });
       }
-      const token = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
-      const session = options.sessions.bearer(token ?? '');
+      const token = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1] ?? '';
+      const session = options.sessions.bearer(token);
+      const verifyActive = () => {
+        if (options.sessions.bearer(token).owner !== session.owner)
+          throw new DiagnosticError('STUDIO_AUTH', 'Reconnect Studio using the selected shell account.');
+      };
       if (url.pathname === '/api/studio/session' && request.method === 'DELETE') {
-        options.sessions.revoke(session.client);
+        closeSession(session.id);
+        options.sessions.revoke(session.id);
         return json({ ok: true });
       }
-      if (url.pathname === '/api/studio/transfers' && request.method === 'POST') {
-        if (request.headers.get('Content-Type') !== 'application/octet-stream')
-          return json({ error: 'Binary transfer required.' }, 400);
-        if (uploads >= 4) return json({ error: 'Transfer service busy. Retry shortly.' }, 429);
-        uploads++;
-        try {
-          const bytes = await readBytes(new Response(request.body), 32 * 1024 * 1024);
-          // A session can be revoked while the body is streaming.
-          options.sessions.bearer(token!);
-          return json({ id: options.transfers.put(session.owner, bytes) });
-        } finally {
-          uploads--;
-        }
-      }
-      const id = /^\/api\/studio\/transfers\/([a-f0-9-]{36})$/.exec(url.pathname)?.[1];
-      if (id && request.method === 'GET') {
-        z.uuid().parse(id);
-        const entry = options.transfers.get(session.owner, id);
-        return new Response(new Uint8Array(entry.bytes), {
-          headers: { ...headers, 'Content-Type': entry.mime },
+      if (url.pathname === '/api/studio/events' && request.method === 'GET') {
+        if (totalStreams >= 64 || ownerStreamCount(session.owner) >= 4)
+          return json({ error: 'Too many active Studio event streams.' }, 429);
+        let cleanup: (() => void) | undefined;
+        let send: ((event: StudioStreamEvent) => void) | undefined;
+        const { initial, unsubscribe } = await options.registry.subscribe(
+          session.owner,
+          (event) => send?.(event),
+          verifyActive,
+        );
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            let closed = false;
+            const entry = {
+              owner: session.owner,
+              close: () => {
+                if (closed) return;
+                closed = true;
+                clearInterval(heartbeat);
+                request.signal.removeEventListener('abort', entry.close);
+                unsubscribe();
+                const set = activeStreams.get(session.id);
+                if (set) {
+                  set.delete(entry);
+                  if (!set.size) activeStreams.delete(session.id);
+                }
+                totalStreams = Math.max(0, totalStreams - 1);
+                try {
+                  controller.close();
+                } catch {
+                  /* stream already closed */
+                }
+              },
+            };
+            cleanup = entry.close;
+            let set = activeStreams.get(session.id);
+            if (!set) {
+              set = new Set();
+              activeStreams.set(session.id, set);
+            }
+            set.add(entry);
+            totalStreams++;
+            send = (event) => {
+              if (closed) return;
+              try {
+                controller.enqueue(sseFrame(event));
+              } catch {
+                entry.close();
+              }
+            };
+            const heartbeat = setInterval(() => {
+              if (closed) return;
+              try {
+                verifyActive();
+                controller.enqueue(encoder.encode(': keepalive\n\n'));
+              } catch {
+                entry.close();
+              }
+            }, options.heartbeatMs ?? 25000);
+            heartbeat.unref?.();
+            request.signal.addEventListener('abort', entry.close, { once: true });
+            if (request.signal.aborted) {
+              entry.close();
+              return;
+            }
+            send({ type: 'state', state: initial });
+          },
+          cancel() {
+            cleanup?.();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'no-referrer',
+            'X-Accel-Buffering': 'no',
+          },
         });
       }
-      if (id && request.method === 'DELETE') {
-        options.transfers.remove(session.owner, id);
-        return json({ ok: true });
+      if (!url.pathname.startsWith('/api/studio/')) return json({ error: 'Not found.' }, 404);
+      const dispatchPath = url.pathname.slice('/api/studio/'.length);
+      if (!dispatchPath) return json({ error: 'Not found.' }, 404);
+
+      if (request.method === 'GET') {
+        const response = await options.registry.read(
+          session.owner,
+          dispatchPath + url.search,
+          verifyActive,
+        );
+        const resultHeaders = new Headers(response.headers);
+        const contentType = resultHeaders.get('content-type') ?? 'application/octet-stream';
+        resultHeaders.set('Cache-Control', 'no-store');
+        resultHeaders.set('X-Content-Type-Options', 'nosniff');
+        resultHeaders.set('Referrer-Policy', 'no-referrer');
+        resultHeaders.set(
+          'Content-Security-Policy',
+          contentType.startsWith('application/json')
+            ? "default-src 'none'; frame-ancestors 'none'"
+            : "default-src 'none'; sandbox",
+        );
+        return new Response(response.body, { status: response.status, headers: resultHeaders });
       }
-      return json({ error: 'Not found.' }, 404);
+
+      if (request.method === 'POST') {
+        const requestId = request.headers.get('X-Request-ID') ?? '';
+        if (!/^[a-f0-9-]{36}$/.test(requestId))
+          return json({ error: 'Missing request ID.', code: 'STUDIO_REQUEST' }, 400);
+        const rawTime = request.headers.get('X-Request-Time');
+        const createdAt = rawTime === null ? Date.now() : Number(rawTime);
+        if (!Number.isSafeInteger(createdAt))
+          return json({ error: 'Invalid request timestamp.', code: 'STUDIO_REQUEST' }, 400);
+
+        const assetUpload = /^projects\/([a-f0-9-]{36})\/assets$/.exec(dispatchPath);
+        if (assetUpload) {
+          if (request.headers.get('Content-Type') !== 'application/octet-stream')
+            return json({ error: 'Binary asset upload required.', code: 'STUDIO_REQUEST' }, 400);
+          const rawMetadata = request.headers.get('X-Asset-Info') ?? '';
+          if (!rawMetadata || rawMetadata.length > 8192)
+            return json({ error: 'Asset metadata is required and bounded.', code: 'STUDIO_REQUEST' }, 400);
+          if (uploads >= 4)
+            return json({ error: 'Upload service busy. Retry shortly.', code: 'STUDIO_RATE' }, 429);
+          uploads++;
+          try {
+            const metadata = JSON.parse(decodeURIComponent(rawMetadata));
+            const bytes = await readBytes(new Response(request.body), MAX_ASSET_BYTES);
+            // A session can be revoked while the body is streaming.
+            verifyActive();
+            const result = await options.registry.uploadAsset(
+              session.owner,
+              assetUpload[1],
+              metadata,
+              bytes,
+              requestId,
+              createdAt,
+              verifyActive,
+            );
+            return json(result.value, result.status);
+          } finally {
+            uploads--;
+          }
+        }
+
+        if (request.headers.get('Content-Type') !== 'application/json')
+          return json({ error: 'JSON request required.', code: 'STUDIO_REQUEST' }, 400);
+        const limit = /^signers\/[a-f0-9-]{36}$/.test(dispatchPath)
+          ? 128 * 1024
+          : dispatchPath === 'connections/llm-start'
+            ? 8 * 1024 * 1024
+            : 64 * 1024;
+        const raw = await readBytes(new Response(request.body), limit);
+        verifyActive();
+        const body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw));
+        const result = await options.registry.mutate(
+          session.owner,
+          dispatchPath + url.search,
+          body,
+          requestId,
+          createdAt,
+          verifyActive,
+        );
+        return json(result.value, result.status);
+      }
+
+      return json({ error: 'Method not allowed.' }, 405);
     } catch (error) {
-      const d = diagnose(error, 'Studio authorization');
+      const d = diagnose(error, 'Studio request');
       return json(
         {
-          error: d.code.startsWith('STUDIO_') ? d.message : 'Invalid Studio request.',
+          error: d.code.startsWith('STUDIO_')
+            ? d.message
+            : 'The workspace operation failed. Inspect the draft status before retrying.',
           code: d.code,
         },
-        d.code === 'STUDIO_AUTH' ? 401 : 400,
+        errorStatus(d.code),
       );
     }
   };
+
+  return { fetch, closeSession, close: closeAllStreams };
 }

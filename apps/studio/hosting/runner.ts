@@ -11,8 +11,6 @@ import { DiagnosticError } from '../../../packages/diagnostics/src';
 import { ContainerJobs, type JobOptions } from './container';
 import { applyWorkspace, workspaceFiles } from './workspace';
 import { inferenceSocket } from './inference';
-import { buildSocket } from './build-socket';
-import type { JobFiles } from './container';
 
 const agentEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text'), text: z.string().max(20000) }),
@@ -43,42 +41,14 @@ export class HostedTools {
     context: Record<string, unknown>,
     mode: 'agent' | 'build',
     options: JobOptions,
-    check?: (signal?: AbortSignal) => Promise<string>,
   ) {
-    let before = await workspaceFiles(root);
+    const before = await workspaceFiles(root);
     const result = await this.jobs.run(
       before,
       ['bun', '--no-env-file', '/opt/studio/job-entry.js'],
       {
         ...options,
         context,
-        prepare: async (input) => {
-          const dispose = await options.prepare?.(input);
-          let bridge: Awaited<ReturnType<typeof buildSocket>> | undefined;
-          try {
-            if (check)
-              bridge = await buildSocket(
-                join(input, 'build.sock'),
-                options.signal,
-                async (files: JobFiles) => {
-                  options.signal.throwIfAborted();
-                  await applyWorkspace(root, before, files, mode);
-                  before = await workspaceFiles(root);
-                  return check(options.signal);
-                },
-              );
-          } catch (error) {
-            await dispose?.();
-            throw error;
-          }
-          return async () => {
-            try {
-              await bridge?.close();
-            } finally {
-              await dispose?.();
-            }
-          };
-        },
       },
     );
     options.signal.throwIfAborted();
@@ -98,14 +68,13 @@ export class HostedTools {
       get stepLimit() {
         return settings.current().steps;
       },
-      run: async (root, prompt, _session, signal, emit, execution) => {
+      run: async (root, prompt, _session, signal, emit) => {
         const c = settings.current();
         await this.job(
           root,
           {
             operation: 'agent',
             prompt,
-            browserBuild: !!execution?.browserBuild,
             connection: { provider: c.provider, model: c.model, steps: c.steps },
           },
           'agent',
@@ -122,7 +91,6 @@ export class HostedTools {
               }
             },
           },
-          execution?.browserBuild ? execution.check : undefined,
         );
       },
     };

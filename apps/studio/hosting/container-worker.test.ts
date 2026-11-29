@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import worker from './container-worker.js' with { type: 'text' };
@@ -147,5 +147,76 @@ test('worker preserves signal failures and recovers after a missing executable w
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  }
+});
+
+test('worker skips symlinked node_modules during export and still refuses arbitrary symlinks', async () => {
+  const node = Bun.which('node');
+  if (!node) throw new Error('The Studio toolchain regression requires Node.');
+  const root = await mkdtemp(join(tmpdir(), 'studio-worker-symlink-'));
+  try {
+    const workspace = join(root, 'workspace');
+    const profileModules = join(root, 'readonly-node-modules');
+    const outsideFile = join(root, 'outside.txt');
+    const input = join(root, 'input.json');
+    await mkdir(workspace);
+    await mkdir(join(profileModules, 'pkg'), { recursive: true });
+    await writeFile(join(profileModules, 'pkg/index.js'), 'export const dep = 1;');
+    await writeFile(outsideFile, 'must-not-export');
+    await writeFile(
+      input,
+      JSON.stringify({
+        files: { 'src/app.ts': Buffer.from('export const ok = 1;').toString('base64') },
+        command: [
+          node,
+          '-e',
+          `import { symlinkSync, readFileSync } from 'node:fs';
+           symlinkSync(${JSON.stringify(profileModules)}, 'node_modules');
+           console.log(readFileSync('node_modules/pkg/index.js', 'utf8'));`,
+        ],
+      }),
+    );
+    const entry = join(root, 'worker.mjs');
+    await writeFile(
+      entry,
+      worker
+        .replaceAll("'/input/input.json'", JSON.stringify(input))
+        .replaceAll("'/workspace/.git/HEAD'", JSON.stringify(join(workspace, '.git/HEAD')))
+        .replaceAll("'/workspace'", JSON.stringify(workspace)),
+    );
+    const child = Bun.spawn([node, entry], { stdout: 'pipe', stderr: 'pipe' });
+    const [out, err, exit] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect(exit, err).toBe(0);
+    expect(out).toContain('export const dep = 1;');
+    const exported = out
+      .split('\n')
+      .filter((line) => line.startsWith('SOY_JOB_FILE:'))
+      .map((line) => JSON.parse(line.slice(13)).path);
+    expect(exported).toEqual(['src/app.ts']);
+
+    // An arbitrary symlink outside node_modules must fail export rather than follow it.
+    await symlink(outsideFile, join(workspace, 'escape.txt'));
+    await writeFile(
+      input,
+      JSON.stringify({
+        files: {},
+        command: [node, '-e', 'process.exit(0)'],
+      }),
+    );
+    const bad = Bun.spawn([node, entry], { stdout: 'pipe', stderr: 'pipe' });
+    const [badOut, badErr, badExit] = await Promise.all([
+      new Response(bad.stdout).text(),
+      new Response(bad.stderr).text(),
+      bad.exited,
+    ]);
+    expect(badExit).not.toBe(0);
+    expect(badErr).toContain('ordinary files');
+    expect(badOut).not.toContain(Buffer.from('must-not-export').toString('base64'));
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

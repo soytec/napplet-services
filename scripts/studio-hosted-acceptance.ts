@@ -1,9 +1,8 @@
 /** Opt-in Linux Docker acceptance. Scripted inference only: no provider keys or public events. */
 import { strict as assert } from 'node:assert';
 import { join } from 'node:path';
-import { ContainerJobs, type JobFiles } from '../apps/studio/hosting/container';
+import { ContainerJobs } from '../apps/studio/hosting/container';
 import { inferenceSocket } from '../apps/studio/hosting/inference';
-import { buildSocket } from '../apps/studio/hosting/build-socket';
 
 const [image, profile = 'legacy-x64'] = process.argv.slice(2);
 if (
@@ -38,13 +37,12 @@ config.preview = {
 };
 seed.files['napplet.json'] = Buffer.from(JSON.stringify(config)).toString('base64');
 let files = seed.files;
-for (const browserBuild of [false, true]) {
+{
   let calls = 0,
     stage = 0,
     sawFailure = false,
     sawSuccess = false,
-    sawGuidance = false,
-    browserChecks = 0;
+    sawGuidance = false;
   const events: { type: string; text?: string }[] = [];
   const steps: Array<[string, Record<string, unknown>]> = [
     ['skill', { name: 'napplet-make' }],
@@ -55,12 +53,7 @@ for (const browserBuild of [false, true]) {
         content: 'export const answer: number = "broken";\n',
       },
     ],
-    [
-      browserBuild ? 'studio_check' : 'bash',
-      browserBuild
-        ? {}
-        : { command: 'soyli run verify', description: 'Check the deliberate error' },
-    ],
+    ['bash', { command: 'soyli run verify', description: 'Check the deliberate error' }],
     [
       'write',
       {
@@ -68,18 +61,14 @@ for (const browserBuild of [false, true]) {
         content: 'export const answer: number = 42;\n',
       },
     ],
-    [
-      browserBuild ? 'studio_check' : 'bash',
-      browserBuild ? {} : { command: 'soyli run verify', description: 'Verify repaired source' },
-    ],
+    ['bash', { command: 'soyli run verify', description: 'Verify repaired source' }],
   ];
   const upstream = async (_url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body));
     calls++;
     const messages = JSON.stringify(body.messages);
     sawFailure ||= messages.includes('TS2322');
-    sawSuccess ||=
-      messages.includes('built in') || messages.includes('Browser fixture check passed');
+    sawSuccess ||= messages.includes('built in');
     sawGuidance ||= messages.includes(
       'Installed project guidance: .agents/skills/napplet-make/SKILL.md',
     );
@@ -94,7 +83,6 @@ for (const browserBuild of [false, true]) {
     console.log(
       JSON.stringify({
         profile,
-        browserBuild,
         calls,
         tool: step?.[0],
         sawFailure,
@@ -134,7 +122,6 @@ for (const browserBuild of [false, true]) {
     ...options,
     context: {
       operation: 'agent',
-      browserBuild,
       prompt: 'Run the scripted acceptance checks. Do not publish.',
       connection: { provider: 'deepseek', model: 'deepseek-flash', steps: 10 },
     },
@@ -152,20 +139,7 @@ for (const browserBuild of [false, true]) {
         signal,
         upstream,
       );
-      const bridge = browserBuild
-        ? await buildSocket(join(directory, 'build.sock'), signal, async (snapshot: JobFiles) => {
-            browserChecks++;
-            // Checks the real IPC export/repair cycle; browser compiler correctness has a separate browser gate.
-            const source = Buffer.from(snapshot['src/hosted-probe.ts'], 'base64').toString();
-            return source.includes('"broken"')
-              ? 'TS2322: Type string is not assignable to number.'
-              : 'Browser fixture check passed';
-          })
-        : undefined;
-      return async () => {
-        await bridge?.close();
-        await inference.close();
-      };
+      return () => inference.close();
     },
     onLine: (line) => {
       if (line.startsWith('SOY_AGENT:')) events.push(JSON.parse(line.slice(10)));
@@ -181,10 +155,9 @@ for (const browserBuild of [false, true]) {
   assert(
     Buffer.from(result.files['src/hosted-probe.ts'], 'base64').toString().includes('number = 42'),
   );
-  if (browserBuild) assert.equal(browserChecks, 2);
-  else assert(result.files['dist/index.html'], 'Server build must export HTML');
+  assert(result.files['dist/index.html'], 'Server build must export HTML');
   files = result.files;
-  console.log('ACCEPTANCE_AGENT_' + (browserBuild ? 'BROWSER_BRIDGE' : 'SERVER') + '_PASSED');
+  console.log('ACCEPTANCE_AGENT_SERVER_PASSED');
 }
 // Provider truncation is a successful HTTP stream and OpenCode may exit 0.
 // Exercise the real installed adapter, not just the JSONL parser.

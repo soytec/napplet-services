@@ -402,16 +402,15 @@ async function settled(studio: Studio) {
   return (await studio.state()).projects[0];
 }
 
-test('an interrupted HTML remix recovers its unborn Git history and checks without starter scripts in either build mode', async () => {
+test('an interrupted HTML remix recovers its unborn Git history and checks without starter scripts', async () => {
   let calls = 0;
   const commands: string[][] = [];
   const { studio, root } = await fixture(
     {
       model: 'fixture',
-      async run(directory, prompt, _session, _signal, _emit, execution) {
+      async run(directory, prompt) {
         calls++;
         expect(prompt).toContain('standalone HTML');
-        expect(execution?.browserBuild).toBe(false);
         await writeFile(join(directory, 'index.html'), '<!doctype html><p>Edited remix</p>');
       },
     },
@@ -443,16 +442,14 @@ test('an interrupted HTML remix recovers its unborn Git history and checks witho
   p.source = 'https://napplet.soy/n/fixture';
   p.initialized = true; // Old Studio saved this before rev-parse failed.
   delete p.baseline;
-  for (const browser of [undefined, crypto.randomUUID()]) {
-    await studio.send(id, 'Make it better', browser);
-    const result = await settled(studio);
-    expect(result.error).toBeUndefined();
-    expect(result.phase).toBe('ready');
-    expect(result.baseline).toMatch(/^[a-f0-9]{40}$/);
-    expect(result.checks.map((check) => check.state)).toEqual(['passed', 'passed', 'skipped']);
-    expect(await readFile(join(directory, 'index.html'), 'utf8')).toContain('Edited remix');
-  }
-  expect(calls).toBe(2);
+  await studio.send(id, 'Make it better');
+  const result = await settled(studio);
+  expect(result.error).toBeUndefined();
+  expect(result.phase).toBe('ready');
+  expect(result.baseline).toMatch(/^[a-f0-9]{40}$/);
+  expect(result.checks.map((check) => check.state)).toEqual(['passed', 'passed', 'skipped']);
+  expect(await readFile(join(directory, 'index.html'), 'utf8')).toContain('Edited remix');
+  expect(calls).toBe(1);
   expect(commands).not.toContainEqual(['run', 'verify']);
   expect(commands).not.toContainEqual(['run', 'test:conformance']);
   expect(commands).toContainEqual(['build']);

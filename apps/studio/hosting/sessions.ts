@@ -2,16 +2,15 @@ import { z } from 'zod';
 import { verifiedEvent, sha256 } from '../../../packages/protocol/src';
 import { DiagnosticError } from '../../../packages/diagnostics/src';
 
-const hex = z.string().regex(/^[a-f0-9]{64}$/);
-export const sessionInput = z.object({ client: hex, nonce: z.uuid() }).strict();
+export const sessionInput = z.object({ nonce: z.uuid() }).strict();
 const denied = () =>
   new DiagnosticError('STUDIO_AUTH', 'Reconnect Studio using the selected shell account.');
-export type HostedSession = { owner: string; client: string; token: string; expires: number };
+export type HostedSession = { id: string; owner: string; token: string; expires: number };
 
-/** A NIP-98 signed POST authorizes a tab's ephemeral CVM key, never publication.
+/** A NIP-98 signed POST authorizes a tab's Bearer session, never publication.
  * Signing remains a separate exact-event request to the selected shell account. */
 export class StudioSessions {
-  private clients = new Map<string, HostedSession>();
+  private sessions = new Map<string, HostedSession>();
   private tokens = new Map<string, HostedSession>();
   private consumed = new Map<string, number>();
   constructor(
@@ -19,6 +18,7 @@ export class StudioSessions {
     private admitted: (owner: string) => boolean,
     private now = Date.now,
     private onOwnerDisconnected?: (owner: string) => void,
+    private onSessionRevoked?: (sessionId: string, owner: string) => void,
   ) {
     const url = new URL(origin);
     if (url.origin !== origin || url.protocol !== 'https:')
@@ -26,8 +26,8 @@ export class StudioSessions {
   }
   private prune() {
     for (const [id, expires] of this.consumed) if (expires < this.now()) this.consumed.delete(id);
-    for (const [client, session] of this.clients)
-      if (session.expires <= this.now()) this.revoke(client);
+    for (const [id, session] of this.sessions)
+      if (session.expires <= this.now()) this.revoke(id);
   }
   async authorize(authorization: string, body: string) {
     this.prune();
@@ -62,37 +62,30 @@ export class StudioSessions {
       this.consumed.has(event.id)
     )
       throw denied();
-    const input = sessionInput.parse(JSON.parse(body));
-    // Rebinding an ephemeral key would make outstanding control calls ambiguous.
-    if (this.clients.has(input.client)) throw denied();
+    sessionInput.parse(JSON.parse(body));
     if (
-      this.clients.size >= 256 ||
+      this.sessions.size >= 256 ||
       this.consumed.size >= 2048 ||
-      [...this.clients.values()].filter((s) => s.owner === event.pubkey).length >= 8
+      [...this.sessions.values()].filter((s) => s.owner === event.pubkey).length >= 8
     )
       throw new DiagnosticError(
         'STUDIO_CAPACITY',
         'Too many Studio sessions. Close an existing session or try later.',
       );
-    const session = {
+    const session: HostedSession = {
+      id: crypto.randomUUID(),
       owner: event.pubkey,
-      client: input.client,
       token: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex'),
       expires: this.now() + 8 * 60 * 60 * 1000,
     };
-    this.clients.set(input.client, session);
+    this.sessions.set(session.id, session);
     this.tokens.set(session.token, session);
     this.consumed.set(event.id, this.now() + 120000);
     return { ...session };
   }
-  client(pubkey: string) {
-    this.prune();
-    const session = this.clients.get(pubkey);
-    if (!session || !this.admitted(session.owner)) throw denied();
-    return { ...session };
-  }
   bearer(token: string) {
     this.prune();
+    if (!/^[a-f0-9]{64}$/.test(token)) throw denied();
     const session = this.tokens.get(token);
     if (!session || !this.admitted(session.owner)) throw denied();
     return { ...session };
@@ -100,11 +93,13 @@ export class StudioSessions {
   sweep() {
     this.prune();
   }
-  revoke(client: string) {
-    const session = this.clients.get(client);
-    if (session) this.tokens.delete(session.token);
-    this.clients.delete(client);
-    if (session && ![...this.clients.values()].some((s) => s.owner === session.owner))
+  revoke(idOrToken: string) {
+    const session = this.sessions.get(idOrToken) ?? this.tokens.get(idOrToken);
+    if (!session) return;
+    this.sessions.delete(session.id);
+    this.tokens.delete(session.token);
+    this.onSessionRevoked?.(session.id, session.owner);
+    if (![...this.sessions.values()].some((s) => s.owner === session.owner))
       this.onOwnerDisconnected?.(session.owner);
   }
 }

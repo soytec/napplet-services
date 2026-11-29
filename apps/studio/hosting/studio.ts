@@ -14,7 +14,6 @@ export async function isolatedStudio(options: {
   soyli: string[];
   jobs: Pick<ContainerJobs, 'run'>;
   masterKey: Uint8Array;
-  browserLibraryRoot: string;
   networkPolicy: 'public-https-only';
   preview: NonNullable<StudioOptions['preview']>;
 }) {
@@ -36,7 +35,6 @@ export async function isolatedStudio(options: {
     owner: options.owner,
     soyli: options.soyli,
     connections,
-    browserLibraryRoot: options.browserLibraryRoot,
     env: {
       ...cleanEnvironment(),
       SPACE_ACCOUNT_HOME: join(directory, 'unused-accounts'),

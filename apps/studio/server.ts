@@ -4,7 +4,6 @@ import { diagnose, formatDiagnostic } from '../../packages/diagnostics/src';
 import type { StudioSurface } from './surface';
 import { dispatchStudio } from './dispatch';
 import { localHost, studioRoute } from './navigation';
-import { browserBuildLimits } from './browser-build-contract';
 
 function withHeaders(response: Response, headers: Record<string, string>) {
   for (const [key, value] of Object.entries(headers)) response.headers.set(key, value);
@@ -111,13 +110,11 @@ export async function serveStudio(
               new TextDecoder().decode(
                 await readBytes(
                   new Response(request.body),
-                  /^\/api\/browser-builds\/[a-f0-9-]{36}$/.test(url.pathname)
-                    ? browserBuildLimits.outputBytes + 1024 * 1024
-                    : /^\/api\/signers\/[a-f0-9-]{36}$/.test(url.pathname)
-                      ? 128 * 1024
-                      : url.pathname === '/api/connections/llm-start'
-                        ? 8 * 1024 * 1024
-                        : 16384,
+                  /^\/api\/signers\/[a-f0-9-]{36}$/.test(url.pathname)
+                    ? 128 * 1024
+                    : url.pathname === '/api/connections/llm-start'
+                      ? 8 * 1024 * 1024
+                      : 16384,
                 ),
               ),
             );

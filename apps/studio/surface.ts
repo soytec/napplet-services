@@ -1,5 +1,6 @@
 import type { Studio } from './studio';
 import type { BrowserSigning } from './signing';
+import type { StudioStreamEvent } from './types';
 
 type AsyncMethods<T> = {
   [K in keyof T]: T[K] extends (...args: infer A) => infer R
@@ -36,5 +37,5 @@ export type StudioSurface = Pick<
   | 'close'
 > & {
   signing: AsyncMethods<Pick<BrowserSigning, 'connect' | 'next' | 'reply'>>;
-  browserBuilds: AsyncMethods<Pick<Studio['browserBuilds'], 'next' | 'reply'>>;
+  subscribe?: (listener: (event: StudioStreamEvent) => void) => () => void;
 };

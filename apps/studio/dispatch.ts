@@ -7,7 +7,6 @@ import { validSource } from './navigation';
 
 const promptSchema = z.object({ prompt: z.string().trim().min(1).max(10000) }).strict();
 const createSchema = promptSchema.extend({
-  browserSession: z.uuid().optional(),
   title: z.string().trim().min(1).max(80),
   source: z
     .string()
@@ -16,7 +15,7 @@ const createSchema = promptSchema.extend({
     .refine(validSource, 'Use an HTTPS napplet link, Nostr identifier or loopback HTTP link.')
     .optional(),
 });
-/** Validated application dispatch shared by local HTTP and encrypted hosted control.
+/** Validated application dispatch shared by local and hosted Studio HTTPS servers.
  * Authentication, request limits and idempotency belong to the transport boundary. */
 export async function dispatchStudio(
   studio: StudioSurface,
@@ -35,11 +34,6 @@ export async function dispatchStudio(
   const json = (value: unknown, status = 200) => Response.json(value, { status });
   if (body === undefined) {
     if (url.pathname === '/api/state') return json(await studio.state());
-    const browserBuild = /^\/api\/browser-builds\/([a-f0-9-]{36})$/.exec(url.pathname);
-    if (browserBuild)
-      return json(
-        await studio.browserBuilds.next(browserBuild[1], url.searchParams.get('base') ?? undefined),
-      );
     const signing = /^\/api\/signers\/([a-f0-9-]{36})$/.exec(url.pathname);
     if (signing) return json(await studio.signing.next(signing[1]));
     const match =
@@ -79,10 +73,7 @@ export async function dispatchStudio(
 
   if (body !== undefined) {
     let result: unknown;
-    if (/^\/api\/browser-builds\/[a-f0-9-]{36}$/.test(url.pathname)) {
-      await studio.browserBuilds.reply(url.pathname.split('/').pop()!, body);
-      result = { ok: true };
-    } else if (
+    if (
       /^\/api\/connections\/(save|select|remove|test|models|model|llm-start|llm-read|llm-cancel)$/.test(
         url.pathname,
       )
@@ -108,7 +99,7 @@ export async function dispatchStudio(
     } else if (url.pathname === '/api/projects') {
       const input = createSchema.parse(body);
       result = {
-        id: await studio.create(input.title, input.prompt, input.source, input.browserSession),
+        id: await studio.create(input.title, input.prompt, input.source),
       };
     } else {
       const match =
@@ -127,11 +118,10 @@ export async function dispatchStudio(
       if (action === 'messages') {
         const input = promptSchema
           .extend({
-            browserSession: z.uuid().optional(),
             reviewPublication: z.boolean().optional(),
           })
           .parse(body);
-        await studio.send(id, input.prompt, input.browserSession, input.reviewPublication);
+        await studio.send(id, input.prompt, input.reviewPublication);
       }
       if (action === 'prepare-publication') {
         const input = z.object({ session: z.uuid(), listing: listingSchema }).strict().parse(body);
@@ -165,8 +155,8 @@ export async function dispatchStudio(
         await studio.stop(id);
       }
       if (action === 'check') {
-        const input = z.object({ browserSession: z.uuid().optional() }).strict().parse(body);
-        await studio.check(id, input.browserSession);
+        z.object({}).strict().parse(body);
+        await studio.check(id);
       }
       if (action === 'restore')
         await studio.restore(

@@ -35,7 +35,14 @@ import {
   type Agent,
   type AgentEvent,
 } from './agent';
-import { reasoningLimits, working, type Check, type Project, type StudioState } from './types';
+import {
+  reasoningLimits,
+  working,
+  type Check,
+  type Project,
+  type StudioState,
+  type StudioStreamEvent,
+} from './types';
 import { recordWorkshop } from './workshop';
 import { publishProgress } from './publication-progress';
 import { BrowserSigning } from './signing';
@@ -54,8 +61,6 @@ import { proposalProgress } from './proposal-progress';
 import { mergeInput, prepareMerge, freezeMerge, submitMerge, mergeRuntimeContents } from './merge';
 import { nip19 } from 'nostr-tools';
 import { publicationStatus, type PublishOptions } from '../../packages/publish/src';
-import { BrowserBuilds, browserBuildInput } from './browser-build';
-import { builtConfiguration } from '../../packages/publish/src/artifact';
 import { readBinding } from '../../packages/publish/src/binding';
 import { standaloneProject } from '../cli/src/standalone-project';
 
@@ -65,8 +70,6 @@ export type StudioOptions = {
   agent: Agent;
   connections?: Connections;
   sourcePolicy?: (source: string) => void;
-  /** Operator-installed, pinned browser library profile; never project-supplied. */
-  browserLibraryRoot?: string;
   soyli: string[];
   env: NodeJS.ProcessEnv;
   // The test seam substitutes the preview server, never the process/verification lifecycle.
@@ -93,8 +96,8 @@ const exists = (path: string) =>
   );
 export class Studio {
   readonly signing = new BrowserSigning();
-  readonly browserBuilds = new BrowserBuilds();
   private projects: Project[] = [];
+  private listeners = new Set<(event: StudioStreamEvent) => void>();
   private mutating = false;
   private active?: { id: string; controller: AbortController; promise: Promise<void> };
   private previews = new Map<string, { revision: string; url: string; stop: () => void }>();
@@ -160,9 +163,35 @@ export class Studio {
     this.project(id);
     return join(this.options.directory, 'projects', id, 'workspace');
   }
+  subscribe(listener: (event: StudioStreamEvent) => void) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+  private notify(event: StudioStreamEvent) {
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch {
+        /* Isolate subscriber errors from studio state persistence. */
+      }
+    }
+  }
+  private snapshot(): StudioState {
+    return structuredClone({
+      projects: this.projects,
+      model: this.options.agent.model,
+      browserGit: !this.options.projectCommand,
+      connections: this.options.connections?.state(),
+      busy: this.active?.id ?? (this.mutating ? 'settings' : undefined),
+      jobs: this.store!.jobs(),
+    });
+  }
   private async save() {
     // SQLite writes are synchronous: persist before returning or launching any work.
     this.store!.save(this.projects);
+    this.notify({ type: 'state', state: this.snapshot() });
   }
   private message(p: Project, role: 'user' | 'assistant' | 'system', text: string) {
     p.messages.push({
@@ -185,18 +214,11 @@ export class Studio {
     p.stage = stage;
     if (phase === 'checking' && p.publication?.progress?.step === 0)
       p.publication.progress = { ...p.publication.progress, detail: stage, at: Date.now() };
+    this.notify({ type: 'stage', projectId: p.id, phase, stage });
     await this.save();
   }
   async state(): Promise<StudioState> {
-    return structuredClone({
-      projects: this.projects,
-      model: this.options.agent.model,
-      browserBuilds: !this.options.projectCommand || !!this.options.browserLibraryRoot,
-      browserGit: !this.options.projectCommand,
-      connections: this.options.connections?.state(),
-      busy: this.active?.id ?? (this.mutating ? 'settings' : undefined),
-      jobs: this.store!.jobs(),
-    });
+    return this.snapshot();
   }
   private available() {
     if (this.active || this.mutating)
@@ -222,22 +244,26 @@ export class Studio {
     if (action.startsWith('llm-'))
       return (this.inference ??= new InferenceJobs(connections)).action(action, input);
     return this.exclusive(async () => {
-      if (action === 'models') return connections.models(input);
-      if (action === 'model') return connections.setModel(input);
-      if (action === 'save') {
-        const parsed = connectionInput.safeParse(input);
-        if (!parsed.success)
-          throw new DiagnosticError(
-            'STUDIO_CONNECTION',
-            'Check the connection name, endpoint, model and step limit (10–100).',
-          );
-        return connections.save(parsed.data);
+      try {
+        if (action === 'models') return await connections.models(input);
+        if (action === 'model') return await connections.setModel(input);
+        if (action === 'save') {
+          const parsed = connectionInput.safeParse(input);
+          if (!parsed.success)
+            throw new DiagnosticError(
+              'STUDIO_CONNECTION',
+              'Check the connection name, endpoint, model and step limit (10–100).',
+            );
+          return await connections.save(parsed.data);
+        }
+        const { id } = z.object({ id: z.uuid() }).strict().parse(input);
+        if (action === 'select') return await connections.select(id);
+        if (action === 'remove') return await connections.remove(id);
+        if (action === 'test') return await connections.test(id);
+        throw new DiagnosticError('STUDIO_CONNECTION', 'Unknown connection operation.');
+      } finally {
+        if (this.store) this.notify({ type: 'state', state: this.snapshot() });
       }
-      const { id } = z.object({ id: z.uuid() }).strict().parse(input);
-      if (action === 'select') return connections.select(id);
-      if (action === 'remove') return connections.remove(id);
-      if (action === 'test') return connections.test(id);
-      throw new DiagnosticError('STUDIO_CONNECTION', 'Unknown connection operation.');
     });
   }
   async assets(id: string): Promise<ManagedAsset[]> {
@@ -320,6 +346,7 @@ export class Studio {
           );
         } finally {
           if (this.active === active) this.active = undefined;
+          this.notify({ type: 'state', state: this.snapshot() });
         }
       }
     })();
@@ -328,16 +355,8 @@ export class Studio {
       console.error(formatDiagnostic(diagnose(error, 'save studio state'))),
     );
   }
-  async create(title: string, prompt: string, source?: string, browserSession?: string) {
+  async create(title: string, prompt: string, source?: string) {
     this.available();
-    if (browserSession) {
-      z.uuid().parse(browserSession);
-      if (this.options.projectCommand && !this.options.browserLibraryRoot)
-        throw new DiagnosticError(
-          'STUDIO_BROWSER_PROFILE',
-          'Browser builds are currently a local Studio experiment.',
-        );
-    }
     if (source) this.options.sourcePolicy?.(source);
     if (this.projects.length >= 20) throw new Error('This local studio is limited to 20 drafts.');
     const p: Project = {
@@ -357,7 +376,7 @@ export class Studio {
     };
     this.message(p, 'user', prompt);
     this.projects.unshift(p);
-    this.launch(p, (signal) => this.turn(p, prompt, signal, browserSession));
+    this.launch(p, (signal) => this.turn(p, prompt, signal));
     return p.id;
   }
   private editable(p: Project) {
@@ -479,7 +498,7 @@ export class Studio {
       }
     });
   }
-  async send(id: string, prompt: string, browserSession?: string, reviewPublication = false) {
+  async send(id: string, prompt: string, reviewPublication = false) {
     this.available();
     const p = this.project(id);
     this.editable(p);
@@ -507,7 +526,7 @@ export class Studio {
     p.phase = 'preparing';
     p.stage = 'Resuming your workspace';
     this.launch(p, async (signal) => {
-      await this.turn(p, prompt, signal, browserSession);
+      await this.turn(p, prompt, signal);
       if (reviewPublication) {
         signal.throwIfAborted();
         p.publicationIntent = crypto.randomUUID();
@@ -539,6 +558,7 @@ export class Studio {
       stop();
     }
     this.retiring.clear();
+    this.listeners.clear();
     this.store?.close();
   }
   private command(
@@ -661,10 +681,8 @@ export class Studio {
       )
     ).trim();
   }
-  private async invoke(p: Project, prompt: string, signal: AbortSignal, browserSession?: string) {
-    const connection = this.options.agent.sessionKey
-      ? this.options.agent.sessionKey + (browserSession ? ':browser' : '')
-      : undefined;
+  private async invoke(p: Project, prompt: string, signal: AbortSignal) {
+    const connection = this.options.agent.sessionKey;
     if (connection && p.connectionKey !== connection) {
       delete p.session;
       p.connectionKey = connection;
@@ -686,10 +704,20 @@ export class Studio {
     await this.stage(p, 'editing', 'Making your changes');
     let saveError: unknown;
     const emit = (event: AgentEvent) => {
-      if (event.type === 'limit') p.budgetReached = true;
+      if (event.type === 'limit') {
+        p.budgetReached = true;
+        this.notify({ type: 'agent', projectId: p.id, event: { type: 'limit' } });
+      }
       if (event.type === 'session') p.session = event.id;
-      if (event.type === 'text')
-        this.message(p, 'assistant', this.options.connections?.scrub(event.text) ?? event.text);
+      if (event.type === 'text') {
+        const text = this.options.connections?.scrub(event.text) ?? event.text;
+        this.message(p, 'assistant', text);
+        this.notify({
+          type: 'agent',
+          projectId: p.id,
+          event: { type: 'text', text: text.slice(0, 20000) },
+        });
+      }
       if (event.type === 'reasoning') {
         const text = this.options.connections?.scrub(event.text) ?? event.text;
         const block = {
@@ -706,14 +734,32 @@ export class Studio {
           p.reasoningOlder = true;
         }
         recordWorkshop(p, { id: block.id, type: 'reasoning' });
+        this.notify({
+          type: 'agent',
+          projectId: p.id,
+          event: { type: 'reasoning', ...block },
+        });
       }
-      if (event.type === 'activity') this.activity(p, event.text);
+      if (event.type === 'activity') {
+        const safe = redactDiagnostic(event.text, 400);
+        this.activity(p, event.text);
+        this.notify({
+          type: 'agent',
+          projectId: p.id,
+          event: { type: 'activity', text: safe },
+        });
+      }
       if (event.type === 'usage') {
         p.agentFinishReason = event.finishReason;
         p.estimatedCost += event.cost;
         p.steps++;
         p.turnSteps = (p.turnSteps ?? 0) + 1;
         if (p.turnSteps >= (p.turnLimit ?? defaultSteps)) p.budgetReached = true;
+        this.notify({
+          type: 'agent',
+          projectId: p.id,
+          event: { type: 'usage', cost: event.cost, finishReason: event.finishReason },
+        });
       }
       void this.save().catch((error) => {
         saveError = error;
@@ -727,12 +773,7 @@ export class Studio {
             nativeCheckInstructions,
             'This is a standalone HTML remix. Edit index.html directly and preserve its existing APIs and attribution. No compiler or dependencies are needed. Run soyli build and soyli check sequentially. There are no starter verify or test:conformance scripts; do not invent passing results for them. Studio independently checks the sandbox and owns previews; do not start a dev server.',
           )
-        : browserSession
-          ? taskInstructions.replace(
-              nativeCheckInstructions,
-              'This turn uses the experimental browser compiler. Use studio_check after your first playable edit and after fixes to get real TypeScript and build diagnostics. Wait for its result before editing again. Repair those errors in this turn, then finish your reply. Do not run soyli, package scripts, host build tools, tests or a dev server. Studio independently checks again at the end. Full soyLI/conformance verification is deferred to Publish. Never claim those full checks passed.',
-            )
-          : taskInstructions) +
+        : taskInstructions) +
         (connection && !p.session
           ? 'Recent conversation for continuity (the working files are authoritative):\n' +
             p.messages
@@ -748,48 +789,16 @@ export class Studio {
       p.session,
       signal,
       emit,
-      {
-        browserBuild: !!browserSession,
-        check: browserSession
-          ? async (checkSignal) => {
-              const checking = checkSignal ? AbortSignal.any([signal, checkSignal]) : signal;
-              try {
-                await this.verify(p, checking, browserSession, false);
-                return 'Browser TypeScript and build passed. Full soyLI/conformance checks remain pending. Finish this playable slice; Studio will independently verify and open the preview.';
-              } catch (error) {
-                checking.throwIfAborted();
-                return formatDiagnostic(diagnose(error));
-              } finally {
-                if (!checking.aborted) await this.stage(p, 'editing', 'Making your changes');
-              }
-            }
-          : undefined,
-      },
     );
     if (saveError) throw saveError;
   }
-  private async turn(p: Project, prompt: string, signal: AbortSignal, browserSession?: string) {
+  private async turn(p: Project, prompt: string, signal: AbortSignal) {
     await this.prepare(p, signal);
-    if (browserSession && (await standaloneProject(this.workspace(p.id)))) {
-      browserSession = undefined;
-      this.activity(
-        p,
-        'Standalone HTML needs no browser compilation; checking it in the shared sandbox.',
-      );
-    }
-    if (browserSession) {
-      if (this.options.projectCommand && !this.options.browserLibraryRoot)
-        throw new DiagnosticError(
-          'STUDIO_BROWSER_PROFILE',
-          'Browser builds are currently a local Studio experiment.',
-        );
-      await browserBuildInput(this.workspace(p.id), false);
-    }
     // Local checkpoint includes prior unfinished work so inspection/recovery is lossless.
     await this.checkpoint(p, 'Before studio turn', signal);
     const invoke = async (request: string) => {
       try {
-        await this.invoke(p, request, signal, browserSession);
+        await this.invoke(p, request, signal);
       } catch (error) {
         signal.throwIfAborted();
         if ((error as DiagnosticError).code !== 'STUDIO_TIMEOUT') throw error;
@@ -806,19 +815,17 @@ export class Studio {
     };
     await invoke(prompt);
     try {
-      await this.verify(p, signal, browserSession);
+      await this.verify(p, signal);
     } catch (error) {
       signal.throwIfAborted();
       if (p.timeLimitReached) throw error;
       if (['STUDIO_GUARDRAIL', 'STUDIO_NO_CHANGES'].includes((error as DiagnosticError).code))
         throw error;
-      if (browserSession && (error as DiagnosticError).code !== 'STUDIO_BROWSER_DIAGNOSTICS')
-        throw error;
       this.message(p, 'system', 'The independent checks found a problem. Trying one repair pass.');
       await invoke(
         `Repair the failure from the independent verification below. Preserve the requested features. Do not weaken tests or change protected configuration.\n${formatDiagnostic(diagnose(error))}`,
       );
-      await this.verify(p, signal, browserSession);
+      await this.verify(p, signal);
     }
   }
   private async requireImplementation(p: Project, signal: AbortSignal) {
@@ -868,11 +875,10 @@ export class Studio {
     );
     return (await this.git(p, ['rev-parse', 'HEAD'], signal)).trim();
   }
-  private async verify(p: Project, signal: AbortSignal, browserSession?: string, promote = true) {
+  private async verify(p: Project, signal: AbortSignal) {
     await this.stage(p, 'checking', 'Checking the build and sandbox');
     p.checks = [];
     const standalone = await standaloneProject(this.workspace(p.id));
-    if (standalone) browserSession = undefined;
     if (await this.protectedFiles(p, signal))
       throw new DiagnosticError(
         'STUDIO_GUARDRAIL',
@@ -887,58 +893,6 @@ export class Studio {
         },
       );
     await this.requireImplementation(p, signal);
-    if (browserSession) {
-      if (this.options.projectCommand && !this.options.browserLibraryRoot)
-        throw new DiagnosticError(
-          'STUDIO_BROWSER_PROFILE',
-          'Browser builds are currently a local Studio experiment.',
-        );
-      const input = await browserBuildInput(
-        this.workspace(p.id),
-        true,
-        this.options.browserLibraryRoot,
-      );
-      const check: Check = { name: 'Browser TypeScript & build', state: 'running' };
-      p.checks.push(check);
-      await this.stage(p, 'checking', 'Building in your browser — keep this tab open');
-      try {
-        const result = await this.browserBuilds.run(browserSession, input, signal);
-        signal.throwIfAborted();
-        if (result.errorKind === 'worker')
-          throw new DiagnosticError(
-            'STUDIO_BROWSER_WORKER',
-            'The browser compiler could not run.',
-            {
-              detail: result.error,
-              operation: 'browser compiler worker',
-              recovery:
-                'Retry with the tab open, or turn off Browser builds to use soyLI. No inference was retried automatically.',
-            },
-          );
-        if ((await browserBuildInput(this.workspace(p.id), false)).revision !== input.revision)
-          throw new DiagnosticError(
-            'STUDIO_BROWSER_STALE',
-            'Source changed while the browser was building. Run checks again.',
-          );
-        if (result.error)
-          throw new DiagnosticError(
-            'STUDIO_BROWSER_DIAGNOSTICS',
-            'The browser found a build or type error.',
-            { detail: result.error, operation: 'browser TypeScript/build' },
-          );
-        await builtConfiguration(new TextEncoder().encode(result.html!));
-        check.state = 'passed';
-        check.detail = `TypeScript: ${Math.round(result.typecheckMs)} ms; bundle: ${Math.round(result.buildMs)} ms. Source ${input.revision.slice(0, 12)}. Full soyLI/conformance checks run when preparing publication.`;
-        if (promote) await this.promotePreview(p, signal, result.html);
-        return;
-      } catch (error) {
-        check.state = 'failed';
-        check.detail = formatDiagnostic(diagnose(error));
-        throw error;
-      } finally {
-        await this.save();
-      }
-    }
     for (const [name, args] of [
       ['Build & project checks', standalone ? ['build'] : ['run', 'verify']],
       ['soyLI sandbox', ['check']],
@@ -998,15 +952,9 @@ export class Studio {
     }
     await this.promotePreview(p, signal);
   }
-  private async promotePreview(p: Project, signal: AbortSignal, browserHtml?: string) {
+  private async promotePreview(p: Project, signal: AbortSignal) {
     signal.throwIfAborted();
-    const commit = await this.checkpoint(
-      p,
-      browserHtml === undefined
-        ? 'Studio: verified preview'
-        : 'Studio: browser preview (full checks pending)',
-      signal,
-    );
+    const commit = await this.checkpoint(p, 'Studio: verified preview', signal);
     const destination = join(this.options.directory, 'projects', p.id, 'previews', commit);
     const root = this.workspace(p.id);
     const configBytes = await regularFile(root, 'napplet.json', 16384);
@@ -1022,12 +970,7 @@ export class Studio {
       );
     const contents = new Map<string, Uint8Array>([
       ['napplet.json', configBytes],
-      [
-        config.entry,
-        browserHtml === undefined
-          ? await regularFile(root, config.entry, 25 * 1024 * 1024)
-          : new TextEncoder().encode(browserHtml),
-      ],
+      [config.entry, await regularFile(root, config.entry, 25 * 1024 * 1024)],
     ]);
     if (await exists(join(root, ASSET_LOCK))) {
       contents.set(ASSET_LOCK, await regularFile(root, ASSET_LOCK, 1024 * 1024));
@@ -1044,8 +987,7 @@ export class Studio {
     }
     const previous = this.previews.get(p.id);
     if (previous) {
-      // The UI polls once per second. Keep its old iframe alive until it swaps in
-      // the new URL, rather than flashing a disconnected preview during promotion.
+      // Keep the old preview handle alive briefly while the UI swaps in the new URL.
       const timer = setTimeout(() => {
         previous.stop();
         this.retiring.delete(timer);
@@ -1055,22 +997,19 @@ export class Studio {
     }
     this.previews.set(p.id, { ...preview, revision: commit });
     p.preview = commit;
-    p.previewValidation = browserHtml === undefined ? 'full' : 'browser';
     p.previewUrl = preview.url;
     p.checkpoints.push({
       commit,
       at: new Date().toISOString(),
-      label: `${browserHtml === undefined ? 'Preview' : 'Browser preview'} ${p.checkpoints.length + 1}`,
+      label: `Preview ${p.checkpoints.length + 1}`,
     });
     p.error = undefined;
     this.message(
       p,
       'system',
-      browserHtml !== undefined
-        ? 'Your browser compiled and type-checked this preview. Full soyLI, guidance and conformance checks have not run; Publish runs them before release review. Try the controls and report any problems.'
-        : p.budgetReached
-          ? 'Build and configured checks passed; skipped and unmeasured cases are listed below. Gameplay, audio coordination and compatibility with other shells still need review. The agent reached its step limit, so some requested work may remain. Play the preview and send a follow-up to continue. No additional inference starts automatically.'
-          : 'Build and configured checks passed; skipped and unmeasured cases are listed below. Your preview is ready to try. Check gameplay and sound; compatibility with other shells still needs review. Media capture and publication are separate steps in Publish.',
+      p.budgetReached
+        ? 'Build and configured checks passed; skipped and unmeasured cases are listed below. Gameplay, audio coordination and compatibility with other shells still need review. The agent reached its step limit, so some requested work may remain. Play the preview and send a follow-up to continue. No additional inference starts automatically.'
+        : 'Build and configured checks passed; skipped and unmeasured cases are listed below. Your preview is ready to try. Check gameplay and sound; compatibility with other shells still needs review. Media capture and publication are separate steps in Publish.',
     );
     if (p.timeLimitReached)
       this.message(
@@ -1078,11 +1017,7 @@ export class Studio {
         'system',
         'The saved code passed these checks and is ready to try. The maker ran out of time, so some requested features may be unfinished. Send a follow-up to continue the same draft.',
       );
-    await this.stage(
-      p,
-      'ready',
-      browserHtml === undefined ? 'Ready to play' : 'Browser preview ready · full checks pending',
-    );
+    await this.stage(p, 'ready', 'Ready to play');
   }
   private async openPreview(directory: string) {
     if (this.options.preview) return this.options.preview(directory);
@@ -1127,7 +1062,7 @@ export class Studio {
     this.previewOpening.set(key, opening);
     return opening;
   }
-  async check(id: string, browserSession?: string) {
+  async check(id: string) {
     this.available();
     const p = this.project(id);
     this.editable(p);
@@ -1137,7 +1072,7 @@ export class Studio {
     p.phase = 'checking';
     this.launch(p, async (signal) => {
       await this.prepare(p, signal);
-      await this.verify(p, signal, browserSession);
+      await this.verify(p, signal);
     });
   }
   async restore(id: string, commit: string) {
