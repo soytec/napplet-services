@@ -452,8 +452,39 @@ $git_domain {
     max_size 52428800
   }
   @private path /metrics /metrics/*
-  respond @private 404
-  reverse_proxy 127.0.0.1:19349
+  handle @private {
+    respond 404
+  }
+  @git_cors_preflight {
+    method OPTIONS
+    path *.git/info/refs *.git/git-upload-pack *.git/git-receive-pack
+  }
+  handle @git_cors_preflight {
+    header {
+      Access-Control-Allow-Origin *
+      Access-Control-Allow-Methods "GET, POST, OPTIONS"
+      Access-Control-Allow-Headers "Content-Type, Authorization, Git-Protocol"
+      Access-Control-Expose-Headers "Content-Type"
+      Access-Control-Max-Age 86400
+    }
+    respond 204
+  }
+  @git_smart_http {
+    path *.git/info/refs *.git/git-upload-pack *.git/git-receive-pack
+  }
+  handle @git_smart_http {
+    header {
+      defer
+      Access-Control-Allow-Origin *
+      Access-Control-Allow-Methods "GET, POST, OPTIONS"
+      Access-Control-Allow-Headers "Content-Type, Authorization, Git-Protocol"
+      Access-Control-Expose-Headers "Content-Type"
+    }
+    reverse_proxy 127.0.0.1:19349
+  }
+  handle {
+    reverse_proxy 127.0.0.1:19349
+  }
 }
 CADDY
 shared_candidate="/etc/caddy/.napplet-$release_id"
