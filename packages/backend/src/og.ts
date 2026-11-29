@@ -51,8 +51,7 @@ function lines(text: string, width: number, count: number, size: number, bold = 
 let mascot: string | undefined;
 function soybert(x: number, y: number, size: number) {
   mascot ??= readFileSync(
-    process.env.SPACE_OG_MASCOT_PATH ??
-      new URL('../../../apps/web/public/brand/soy-mascot.png', import.meta.url),
+    process.env.SPACE_OG_MASCOT_PATH ?? new URL('../assets/soy-mascot.png', import.meta.url),
   ).toString('base64');
   return `<image x="${x}" y="${y}" width="${size}" height="${size}" href="data:image/png;base64,${mascot}"/>`;
 }

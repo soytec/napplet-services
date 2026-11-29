@@ -42,56 +42,58 @@ export function normalizeTarget(type: RuleType, input: string) {
 
 export const moderationRuleSchema = z.object({
   type: z.enum(ruleTypes),
-  target: z.string().max(400),
-  reason: z.string().max(300),
+  target: z.string().max(512),
+  reason: z.string().max(500),
   actor: hex,
-  at: z.number().int().nonnegative(),
+  at: z.number().int(),
 });
 
 export type ModerationRule = z.infer<typeof moderationRuleSchema>;
 
 export const featuredRuleSchema = z.object({
   type: z.enum(['address', 'event']),
-  target: z.string().max(400),
-  reason: z.string().max(300),
+  target: z.string().max(512),
+  reason: z.string().max(500),
   actor: hex,
-  at: z.number().int().nonnegative(),
+  at: z.number().int(),
 });
 
 export type FeaturedRule = z.infer<typeof featuredRuleSchema>;
 
-export const moderationAuditSchema = z.object({
-  action: z.enum([
-    'block',
-    'unblock',
-    'feature',
-    'unfeature',
-    'add-admin',
-    'remove-admin',
-    'allow-backend-creator',
-    'remove-backend-creator',
-  ]),
-  type: z.enum([...ruleTypes, 'admin', 'backend-creator']),
-  target: z.string().max(400),
-  reason: z.string().max(300),
-  actor: hex,
-  at: z.number().int().nonnegative(),
+export const moderationActions = [
+  'block',
+  'unblock',
+  'feature',
+  'unfeature',
+  'feature-up',
+  'feature-down',
+  'admin-add',
+  'admin-remove',
+  'backend-allow',
+  'backend-revoke',
+] as const;
+
+export type ModerationActionName = (typeof moderationActions)[number];
+
+export const moderationAuditSchema = moderationRuleSchema.extend({
+  action: z.enum(moderationActions),
+  revision: z.number().int(),
+  requestId: hex,
 });
 
 export type ModerationAudit = z.infer<typeof moderationAuditSchema>;
 
-export type ModerationAction =
-  | { action: 'block' | 'unblock'; type: RuleType; target: string; reason?: string }
-  | { action: 'feature' | 'unfeature'; type: 'address' | 'event'; target: string; reason?: string }
-  | {
-      action:
-        | 'add-admin'
-        | 'remove-admin'
-        | 'allow-backend-creator'
-        | 'remove-backend-creator';
-      target: string;
-      reason?: string;
-    };
+export const moderationActionSchema = z
+  .object({
+    action: z.enum(moderationActions),
+    type: z.enum(ruleTypes),
+    target: z.string().max(4096),
+    reason: z.string().max(500).default(''),
+    revision: z.number().int().nonnegative(),
+  })
+  .strict();
+
+export type ModerationAction = z.infer<typeof moderationActionSchema>;
 
 export type AdminEntry = {
   id: string;
