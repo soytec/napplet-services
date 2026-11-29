@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { bech32 } from '@scure/base';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { sha256 as hashBytes } from '@noble/hashes/sha2.js';
@@ -5,7 +6,8 @@ import { sha256, verifiedEvent, type SignedEvent } from '@soytec/protocol';
 import { inspectInvoice } from '@soytec/protocol/invoice';
 import { oneTag, targetManifest, type SocialScope } from '@soytec/protocol/social';
 import { downloadBytes, resourceUrl as publicResourceUrl } from '@soytec/runtime/bytes';
-class CommunityError extends Error {
+
+class ZapContractError extends Error {
   constructor(
     message: string,
     public status = 400,
@@ -13,18 +15,24 @@ class CommunityError extends Error {
     super(message);
   }
 }
+
 type ZapContext = { scope: SocialScope; manifest: SignedEvent; relays: string[] };
 const allowedSocial = (event: SignedEvent) => event.created_at <= Date.now() / 1000 + 60;
-export type ZapEndpoint = {
-  pubkey: string;
-  lnurl: string;
-  callback: string;
-  nostrPubkey: string;
-  minSendable: number;
-  maxSendable: number;
-  commentAllowed: number;
-};
+const hex = z.string().regex(/^[a-f0-9]{64}$/);
+
+export const zapEndpointSchema = z.object({
+  pubkey: hex,
+  lnurl: z.string().min(1).max(2000),
+  callback: z.string().min(1).max(4096),
+  nostrPubkey: hex,
+  minSendable: z.number().int().positive(),
+  maxSendable: z.number().int().positive(),
+  commentAllowed: z.number().int().min(0).max(280),
+});
+
+export type ZapEndpoint = z.infer<typeof zapEndpointSchema>;
 export type JsonLoader = (url: URL, signal?: AbortSignal) => Promise<any>;
+
 const loadJson: JsonLoader = async (url, signal) =>
   JSON.parse(
     new TextDecoder('utf-8', { fatal: true }).decode(
@@ -35,11 +43,12 @@ const loadJson: JsonLoader = async (url, signal) =>
       ),
     ),
   );
+
 function endpointUrl(profile: SignedEvent) {
   const metadata = JSON.parse(profile.content);
   if (typeof metadata.lud16 === 'string' && metadata.lud16.trim()) {
     const match = /^([a-zA-Z0-9._+-]{1,128})@([a-zA-Z0-9.-]{1,253})$/.exec(metadata.lud16);
-    if (!match) throw new CommunityError('The author has an invalid Lightning address.');
+    if (!match) throw new ZapContractError('The author has an invalid Lightning address.');
     return publicResourceUrl(
       `https://${match[2]}/.well-known/lnurlp/${encodeURIComponent(match[1])}`,
     );
@@ -51,11 +60,12 @@ function endpointUrl(profile: SignedEvent) {
       new TextDecoder('utf-8', { fatal: true }).decode(bech32.fromWords(words)),
     );
   }
-  throw new CommunityError(
+  throw new ZapContractError(
     'This author has not added a Lightning address to their Nostr profile.',
     404,
   );
 }
+
 /** A local metadata check; the provider is contacted only when preparing a zap. */
 export function hasLightningAddress(profile: SignedEvent) {
   try {
@@ -65,6 +75,7 @@ export function hasLightningAddress(profile: SignedEvent) {
     return false;
   }
 }
+
 export async function resolveZapEndpoint(
   pubkey: string,
   events: SignedEvent[],
@@ -74,9 +85,9 @@ export async function resolveZapEndpoint(
   const profile = events
     .filter((e) => e.kind === 0 && e.pubkey === pubkey && allowedSocial(e))
     .sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id))[0];
-  if (!profile) throw new CommunityError('The author’s Lightning profile is unavailable.', 404);
-  const url = endpointUrl(verifiedEvent(profile)),
-    data = await load(url, signal);
+  if (!profile) throw new ZapContractError('The author’s Lightning profile is unavailable.', 404);
+  const url = endpointUrl(verifiedEvent(profile));
+  const data = await load(url, signal);
   if (
     data.tag !== 'payRequest' ||
     data.allowsNostr !== true ||
@@ -87,7 +98,7 @@ export async function resolveZapEndpoint(
     data.minSendable < 1 ||
     data.maxSendable < data.minSendable
   )
-    throw new CommunityError('This Lightning service does not support Nostr zaps.');
+    throw new ZapContractError('This Lightning service does not support Nostr zaps.');
   publicResourceUrl(data.callback);
   return {
     pubkey,
@@ -102,6 +113,7 @@ export async function resolveZapEndpoint(
     ),
   };
 }
+
 export function validZapRequest(
   event: SignedEvent,
   scope: SocialScope,
@@ -124,7 +136,7 @@ export function validZapRequest(
     event.tags.filter((t) => t[0] === 'e').length !== 1 ||
     event.tags.filter((t) => t[0] === 'relays').length !== 1
   )
-    throw new CommunityError('Invalid zap request or amount.');
+    throw new ZapContractError('Invalid zap request or amount.');
   const relays = event.tags.find((t) => t[0] === 'relays')!.slice(1);
   if (
     !relays.length ||
@@ -138,19 +150,19 @@ export function validZapRequest(
       }
     })
   )
-    throw new CommunityError('Zaps require public WSS relay hints.');
+    throw new ZapContractError('Zaps require public WSS relay hints.');
   if (
     fresh &&
     (event.created_at < Date.now() / 1000 - 120 || event.created_at > Date.now() / 1000 + 30)
   )
-    throw new CommunityError('The zap request has expired.');
+    throw new ZapContractError('The zap request has expired.');
   return msats;
 }
-/** Plain-description providers bind the payment through their HTTPS callback and
- * signed receipt instead. An explicit description hash must still match exactly. */
+
 async function compatibleInvoiceDescription(hash: string | null, serializedRequest: string) {
   return hash === null || hash === (await sha256(new TextEncoder().encode(serializedRequest)));
 }
+
 export async function requestZapInvoice(
   context: ZapContext,
   manifests: Map<string, SignedEvent>,
@@ -159,31 +171,31 @@ export async function requestZapInvoice(
   load: JsonLoader = loadJson,
 ) {
   const event = verifiedEvent(input);
-  if (!allowedSocial(event)) throw new CommunityError('This account is blocked here.', 403);
+  if (!allowedSocial(event)) throw new ZapContractError('This account is blocked here.', 403);
   const amount = validZapRequest(event, context.scope, manifests, endpoint, true);
-  const serialized = JSON.stringify(event),
-    url = publicResourceUrl(endpoint.callback);
+  const serialized = JSON.stringify(event);
+  const url = publicResourceUrl(endpoint.callback);
   url.searchParams.set('amount', String(amount));
   url.searchParams.set('nostr', serialized);
   url.searchParams.set('lnurl', endpoint.lnurl);
   if (event.content) url.searchParams.set('comment', event.content);
   const response = await load(url);
   if (response.status === 'ERROR' || typeof response.pr !== 'string')
-    throw new CommunityError('The Lightning provider could not create an invoice.', 502);
+    throw new ZapContractError('The Lightning provider could not create an invoice.', 502);
   const invoice = inspectInvoice(response.pr);
   const provider = url.hostname;
   if (invoice.msats !== amount)
-    throw new CommunityError(
+    throw new ZapContractError(
       `${provider} returned an invoice for ${invoice.msats / 1000} sats; you requested ${amount / 1000} sats. Create a new invoice.`,
       502,
     );
   if (!(await compatibleInvoiceDescription(invoice.descriptionHash, serialized)))
-    throw new CommunityError(
+    throw new ZapContractError(
       `${provider} returned an invoice whose description hash does not match this zap request. Retry; if it persists, contact the creator’s Lightning provider.`,
       502,
     );
   if (invoice.expiresAt <= Date.now() / 1000)
-    throw new CommunityError(`${provider} returned an expired invoice. Create a new invoice.`, 502);
+    throw new ZapContractError(`${provider} returned an expired invoice. Create a new invoice.`, 502);
   let verify: string | undefined;
   if (typeof response.verify === 'string') {
     try {
@@ -201,6 +213,7 @@ export async function requestZapInvoice(
     verify,
   };
 }
+
 export type ZapInvoice = Awaited<ReturnType<typeof requestZapInvoice>>;
 
 export function validPaymentPreimage(preimage: unknown, paymentHash: string) {
@@ -226,6 +239,7 @@ export async function checkZapPayment(
     (result.preimage == null || validPaymentPreimage(result.preimage, invoice.paymentHash))
   );
 }
+
 export async function verifiedZapReceipt(
   input: unknown,
   scope: SocialScope,
@@ -239,7 +253,6 @@ export async function verifiedZapReceipt(
   if (!description) throw new Error('Missing zap request');
   const request = verifiedEvent(JSON.parse(description));
   if (!allowedSocial(request)) throw new Error('Blocked sender');
-  // Historical requests can predate the provider's current limits or omit optional lnurl.
   const endpointForReceipt = {
     ...endpoint,
     minSendable: 1,
@@ -275,6 +288,7 @@ export async function verifiedZapReceipt(
     paymentHash: invoice.paymentHash,
   };
 }
+
 /** Reuse the same provider verification for detail totals and gallery rankings. */
 export async function zapTotals(
   context: ZapContext,

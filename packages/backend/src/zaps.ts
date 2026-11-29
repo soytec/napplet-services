@@ -14,9 +14,9 @@ import {
 } from './social-service';
 import { CommunityError } from '../../community/src/store';
 import { boundedJson, communityBudget, communityFailure, communityHeaders } from './community-http';
-import * as zap from '../../client/src/zaps';
-export type { ZapEndpoint, JsonLoader } from '../../client/src/zaps';
-import type { ZapEndpoint, JsonLoader } from '../../client/src/zaps';
+import * as zap from '@soytec/service-contracts/zaps';
+export type { ZapEndpoint, JsonLoader } from '@soytec/service-contracts/zaps';
+import type { ZapEndpoint, JsonLoader } from '@soytec/service-contracts/zaps';
 const loadJson: JsonLoader = async (url) =>
   JSON.parse(
     new TextDecoder().decode(await fetchPublicBytes(url, AbortSignal.timeout(6000), 20000)),

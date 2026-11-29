@@ -15,7 +15,7 @@ import {
 import { validatedPreview } from '@soytec/protocol/preview';
 import { validatedVideo } from '@soytec/protocol/preview-video';
 import { linkedMedia } from '@soytec/protocol/linked-media';
-import { shareMedia } from '../../client/src/share-note';
+import { shareMedia } from '@soytec/service-contracts/share-note';
 import { indexPreviewImages, cachedPreviewBytes } from './preview-images';
 import { indexPreviewVideos, cachedVideoBytes } from './preview-videos';
 import { publicNapplet, publicPoster, publicPreviewVideo } from './public-model';

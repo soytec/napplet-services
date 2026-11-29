@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { encodeAddress, identityAddress, type SignedEvent } from '@soytec/protocol';
 import {
   legacySnapshotAddress,
@@ -5,21 +6,50 @@ import {
   validateManifest,
 } from '@soytec/protocol/manifest';
 import { nappletAddressSchema } from '@soytec/protocol/remix';
+
+const hex = z.string().regex(/^[a-f0-9]{64}$/);
+
+export const ancestorSchema = z.object({
+  id: hex,
+  title: z.string().max(160),
+  pubkey: hex,
+  path: z.string().max(4096),
+  relation: z.enum(['current', 'exact', 'viewed']),
+});
+
+export type Ancestor = z.infer<typeof ancestorSchema>;
+
+export const genealogySchema = z.object({
+  nodes: z.array(ancestorSchema).max(16),
+  gap: z.string().max(512).nullable(),
+  origin: z
+    .object({
+      address: z.string().max(512),
+      path: z.string().max(4096),
+    })
+    .nullable(),
+});
+
+export type Genealogy = z.infer<typeof genealogySchema>;
+
 function single(event: SignedEvent, key: string) {
   const tags = event.tags.filter((t) => t[0] === key);
   if (tags.length > 1 || (tags.length && !tags[0][1]))
     throw new Error('This release has ambiguous ancestry tags.');
   return tags[0]?.[1] ?? null;
 }
+
 function addressLink(address: string) {
   const [kind, pubkey, ...d] = nappletAddressSchema.parse(address).split(':');
   return encodeAddress({ kind: Number(kind) as 35129 | 15129, pubkey, identifier: d.join(':') });
 }
+
 async function ownAddress(event: SignedEvent) {
   const release = await validateManifest(event);
   if (release.identity) return identityAddress(release.identity);
   return legacySnapshotAddress(event);
 }
+
 export function hasAncestry(event: SignedEvent) {
   return event.tags.some(
     (t) =>
@@ -28,18 +58,7 @@ export function hasAncestry(event: SignedEvent) {
       (t[0] === 'a' && (event.kind !== 5129 || manifestFormat(event) === 'standalone')),
   );
 }
-export type Ancestor = {
-  id: string;
-  title: string;
-  pubkey: string;
-  path: string;
-  relation: 'current' | 'exact' | 'viewed';
-};
-export type Genealogy = {
-  nodes: Ancestor[];
-  gap: string | null;
-  origin: { address: string; path: string } | null;
-};
+
 /** An ancestry chain is a tree with one declared parent per manifest (NIP-5A). */
 export async function buildGenealogy(
   root: SignedEvent,
@@ -49,15 +68,15 @@ export async function buildGenealogy(
     blocked: (type: string, target: string) => boolean;
   } = { hidden: () => false, blocked: () => false },
 ): Promise<Genealogy | null> {
-  const manifestBlocked = policy.hidden,
-    blocked = policy.blocked;
+  const manifestBlocked = policy.hidden;
+  const blocked = policy.blocked;
   await validateManifest(root);
   if (manifestBlocked(root) || !hasAncestry(root)) return null;
   const tree: Genealogy = { nodes: [], gap: null, origin: null };
   const seen = new Set<string>();
   const visibleEvents: SignedEvent[] = [];
-  let event = root,
-    relation: Ancestor['relation'] = 'viewed';
+  let event = root;
+  let relation: Ancestor['relation'] = 'viewed';
   for (let depth = 0; depth < 12; depth++) {
     await validateManifest(event);
     if (manifestBlocked(event)) {
@@ -80,15 +99,13 @@ export async function buildGenealogy(
       relation,
     });
     try {
-      const a = single(event, 'a'),
-        origin = single(event, 'A'),
-        revision = single(event, 'remix-version');
+      const a = single(event, 'a');
+      const origin = single(event, 'A');
+      const revision = single(event, 'remix-version');
       if (origin) {
         const path = `/n/${addressLink(origin)}`;
         if (!tree.origin) tree.origin = { address: origin, path };
       }
-      // Only legacy snapshots use a for self-association. Standalone a/A are
-      // optional ancestry claims and never an ownership or playback dependency.
       const parent = event.kind === 5129 && manifestFormat(event) === 'legacy' ? null : a;
       if (parent) addressLink(parent);
       if (revision && !/^[a-f0-9]{64}$/.test(revision))
@@ -122,7 +139,6 @@ export async function buildGenealogy(
       break;
     }
   }
-  // Origin is an author-declared pointer, not an invented edge across an unresolved gap.
   const hidden = visibleEvents.findIndex((e) => manifestBlocked(e));
   if (hidden === 0) return null;
   if (hidden > 0) {

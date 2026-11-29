@@ -10,8 +10,8 @@ import { communityStore } from '../../community/src/store';
 import { indexStore } from './indexed-catalog';
 import { communityBudget, communityFailure, communityHeaders } from './community-http';
 
-import { buildGenealogy as buildTree } from '../../client/src/genealogy';
-export { hasAncestry, type Genealogy, type Ancestor } from '../../client/src/genealogy';
+import { buildGenealogy as buildTree } from '@soytec/service-contracts/genealogy';
+export { hasAncestry, type Genealogy, type Ancestor } from '@soytec/service-contracts/genealogy';
 export const buildGenealogy = (
   root: SignedEvent,
   find: (reference: string) => Promise<SignedEvent | null>,

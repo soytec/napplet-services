@@ -120,10 +120,21 @@ test('hosted HTTPS authenticates NIP-98 sessions, enforces owner isolation, idem
     http.fetch(new Request(origin + '/api/studio/' + path, init));
 
   try {
-    // Public config endpoint reports direct HTTPS + SSE transport (no CVM provider).
+    // Public config endpoint reports direct HTTPS + SSE transport and contract version.
     const configResponse = await request('config');
     expect(configResponse.status).toBe(200);
-    expect(await configResponse.json()).toEqual({ mode: 'hosted', transport: 'https-sse' });
+    expect(configResponse.headers.get('X-Soytec-Contract-Version')).toBe('1');
+    expect(await configResponse.json()).toEqual({
+      mode: 'hosted',
+      transport: 'https-sse',
+      contractVersion: 1,
+    });
+    // Unsupported contract version receives actionable 426 before any mutation starts.
+    const incompatible = await request('config', {
+      headers: { 'X-Soytec-Contract-Version': '999' },
+    });
+    expect(incompatible.status).toBe(426);
+    expect(await incompatible.json()).toMatchObject({ code: 'CONTRACT_VERSION_MISMATCH' });
 
     const authorize = async (key: Uint8Array) => {
       const body = JSON.stringify({ nonce: crypto.randomUUID() });

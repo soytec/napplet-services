@@ -1,0 +1,136 @@
+import { describe, expect, test } from 'bun:test';
+import {
+  assertCompatibleContractVersion,
+  CATALOG_SSR_CONTRACT_VERSION,
+  CONTRACT_VERSION_HEADER,
+  HOSTED_STUDIO_CONTRACT_VERSION,
+  SERVICE_CONTRACTS_VERSION,
+} from './version.ts';
+import { createCatalogReadClient, CatalogReadError, CATALOG_SSR_ROUTES } from './ssr.ts';
+import { OG_VERSION, publicDetailPath, publicLink } from './public-model.ts';
+import { draftPreviewRevisionSchema } from './studio/preview-contract.ts';
+import { hostedStudioClient, parseSseChunk, studioStreamEventSchema } from './studio/hosted-client.ts';
+import { providers, validEndpoint } from './studio/connections-model.ts';
+import { normalizeTarget } from './moderation.ts';
+import { verifyContracts } from '../../../scripts/verify-contracts.ts';
+
+describe('@soytec/service-contracts', () => {
+  test('contract version handshake enforces compatibility bounds', () => {
+    const valid = {
+      service: 'catalog-api' as const,
+      contractVersion: CATALOG_SSR_CONTRACT_VERSION,
+      minSupportedVersion: 1,
+      packageVersion: SERVICE_CONTRACTS_VERSION,
+      capabilities: ['ssr-read', 'contract-handshake'],
+    };
+    expect(assertCompatibleContractVersion(valid, 1)).toEqual(valid);
+    expect(() => assertCompatibleContractVersion(valid, 2)).toThrow('Incompatible catalog-api');
+    expect(() =>
+      assertCompatibleContractVersion({ ...valid, minSupportedVersion: 2, contractVersion: 3 }, 1),
+    ).toThrow('Incompatible catalog-api');
+  });
+
+  test('CatalogReadClient enforces loopback origin by default and validates contract headers', async () => {
+    expect(() => createCatalogReadClient({ baseUrl: 'https://napplet.soy' })).toThrow(
+      'restricted to loopback',
+    );
+    expect(() => createCatalogReadClient({ baseUrl: 'http://user:pass@127.0.0.1:19350' })).toThrow(
+      'credentials',
+    );
+
+    const seenHeaders: Record<string, string | null> = {};
+    const client = createCatalogReadClient({
+      baseUrl: 'http://127.0.0.1:19350',
+      fetch: async (input, init) => {
+        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        const h = new Headers(init?.headers);
+        seenHeaders.version = h.get(CONTRACT_VERSION_HEADER);
+        if (url.pathname === CATALOG_SSR_ROUTES.contract) {
+          return Response.json(
+            {
+              service: 'catalog-api',
+              contractVersion: 1,
+              minSupportedVersion: 1,
+              packageVersion: SERVICE_CONTRACTS_VERSION,
+              capabilities: ['ssr-read'],
+            },
+            { headers: { [CONTRACT_VERSION_HEADER]: '1' } },
+          );
+        }
+        return Response.json({ error: 'Not found' }, { status: 404 });
+      },
+    });
+    const hs = await client.handshake();
+    expect(hs.service).toBe('catalog-api');
+    expect(seenHeaders.version).toBe('1');
+
+    const mismatchClient = createCatalogReadClient({
+      baseUrl: 'http://127.0.0.1:19350',
+      fetch: async () =>
+        Response.json(
+          { error: 'Upgrade required', code: 'CONTRACT_VERSION_MISMATCH' },
+          { status: 426, headers: { [CONTRACT_VERSION_HEADER]: '2' } },
+        ),
+    });
+    await expect(mismatchClient.handshake()).rejects.toBeInstanceOf(CatalogReadError);
+  });
+
+  test('Hosted Studio contracts validate SSE frames, draft previews, endpoints, and canonical HTTPS origin', () => {
+    const events: unknown[] = [];
+    const remainder = parseSseChunk(
+      'event: stage\ndata: {"type":"stage","projectId":"p1","phase":"editing","stage":"Writing"}\n\n: keepalive\n\ndata: partial',
+      (e) => events.push(e),
+    );
+    expect(remainder).toBe('data: partial');
+    expect(events).toHaveLength(1);
+    expect(studioStreamEventSchema.parse(events[0])).toEqual({
+      type: 'stage',
+      projectId: 'p1',
+      phase: 'editing',
+      stage: 'Writing',
+    });
+
+    expect(validEndpoint(providers.openrouter.url)).toBe(true);
+    expect(validEndpoint('http://example.com/v1')).toBe(false);
+    expect(validEndpoint('http://127.0.0.1:11434/v1')).toBe(true);
+    expect(HOSTED_STUDIO_CONTRACT_VERSION).toBe(1);
+
+    const preview = draftPreviewRevisionSchema.parse({
+      id: 'a'.repeat(64),
+      title: 'Draft',
+      artifactHash: 'b'.repeat(64),
+      hostIdentity: 'draft-1',
+      requires: ['canvas'],
+      relays: ['wss://napplet.soy/relay'],
+      servers: ['https://blossom.napplet.soy'],
+      uploadServers: ['https://blossom.napplet.soy'],
+      assets: [{ hash: 'c'.repeat(64), mime: 'image/png' }],
+    });
+    expect(preview.assets[0].mime).toBe('image/png');
+
+    expect(() =>
+      hostedStudioClient('http://napplet.soy', {
+        pubkey: 'a'.repeat(64),
+        currentPubkey: () => 'a'.repeat(64),
+        sign: async () => {
+          throw new Error('unused');
+        },
+      }),
+    ).toThrow('canonical HTTPS origin');
+  });
+
+  test('public catalog link/detail helpers and moderation target normalization are deterministic', () => {
+    const rev = 'd'.repeat(64);
+    expect(OG_VERSION).toBe('4');
+    expect(publicLink({ naddr: null, revisionId: rev })).toEqual({
+      to: '/r/$snapshot',
+      params: { snapshot: rev },
+    });
+    expect(publicDetailPath({ naddr: null, revisionId: rev })).toBe(`/r/${rev}`);
+    expect(normalizeTarget('pubkey', rev)).toBe(rev);
+  });
+
+  test('packed @soytec/service-contracts passes browser-safety, Bun.build(browser), and external consumer tsc', async () => {
+    await verifyContracts({ skipBuild: false });
+  }, 30000);
+});

@@ -22,7 +22,7 @@ test('the controller budget reaches execution and preserves a typed timeout afte
         `
         import { withJobDeadline } from ${JSON.stringify(import.meta.dir + '/job-deadline.ts')};
         import { run } from ${JSON.stringify(import.meta.dir + '/../process.ts')};
-        import { diagnose, formatDiagnostic } from ${JSON.stringify(import.meta.dir + '/../../../packages/diagnostics/src')};
+        import { diagnose, formatDiagnostic } from ${JSON.stringify(Bun.resolveSync('@soytec/protocol/diagnostics', import.meta.dir))};
         try {
           await withJobDeadline(${timeoutMs}, signal => run([
             process.execPath, '-e', 'console.log("working"); setTimeout(() => {}, 60000)'

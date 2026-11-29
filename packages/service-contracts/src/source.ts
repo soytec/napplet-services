@@ -1,23 +1,136 @@
 import { z } from 'zod';
+import { sha256, type SignedEvent } from '@soytec/protocol';
+import { validateManifest } from '@soytec/protocol/manifest';
 import {
   manifestSourceCommit,
   manifestSourceLocation,
   sourceArchiveReference,
 } from '@soytec/protocol/source-archive';
-import { sha256, type SignedEvent } from '@soytec/protocol';
-import { validateManifest } from '@soytec/protocol/manifest';
-import { sourceArchive } from '@soytec/creator/remix/archive';
+
+const hex = z.string().regex(/^[a-f0-9]{64}$/);
+
+export const MAX_SOURCE_FILES = 1024;
+export const ARCHIVE_LIMIT = 50 * 1024 * 1024;
+export const SOURCE_TEXT_LIMIT = 200 * 1024;
+
 export const sourceInput = z.object({
-  revision: z.string().regex(/^[a-f0-9]{64}$/),
+  revision: hex,
   file: z.string().max(200).optional(),
   view: z.enum(['project', 'html']).default('project'),
 });
-type SourceInput = z.infer<typeof sourceInput>;
-const ARCHIVE_LIMIT = 50 * 1024 * 1024;
-export const SOURCE_TEXT_LIMIT = 200 * 1024;
+
+export type SourceInput = z.infer<typeof sourceInput>;
+
+export const sourceReadmeSchema = z.object({
+  revision: hex,
+  path: z.string().max(200),
+  lines: z.array(z.string().max(1024)).max(16),
+  truncated: z.boolean(),
+});
+
+export type SourceReadme = z.infer<typeof sourceReadmeSchema>;
+
+export const sourceViewSchema = z.object({
+  revision: hex,
+  title: z.string().max(160),
+  sourceUrl: z.string().max(4096).nullable(),
+  sourceReference: z.string().max(4096).nullable(),
+  commit: z.string().max(64).nullable(),
+  archiveUrl: z.string().max(4096).nullable(),
+  artifactUrl: z.string().max(4096).nullable(),
+  archiveHash: hex.nullable(),
+  view: z.enum(['project', 'html']),
+  files: z.array(z.object({ path: z.string().max(200), size: z.number().int().nonnegative() })).max(MAX_SOURCE_FILES + 1),
+  licenseFile: z.string().max(200).nullable(),
+  message: z.string().max(1000).nullable(),
+  selected: z
+    .object({
+      path: z.string().max(200),
+      size: z.number().int().nonnegative().nullable(),
+      state: z.enum(['text', 'binary', 'large', 'missing']),
+      text: z.string().nullable(),
+    })
+    .nullable(),
+});
+
+export type SourceView = z.infer<typeof sourceViewSchema>;
+
+/** Bounded browser-safe Git tar reader. Never delegate untrusted extraction to tar or a shell. */
+export function sourceArchive(bytes: Uint8Array) {
+  if (bytes.length > ARCHIVE_LIMIT || bytes.length % 512)
+    throw new Error('Invalid source archive');
+  const files = new Map<string, Uint8Array>();
+  let total = 0;
+  let ended = false;
+  const text = (b: Uint8Array) =>
+    new TextDecoder('utf-8', { fatal: true }).decode(b).replace(/\0.*$/s, '');
+  const octal = (b: Uint8Array) => {
+    const n = text(b).trim();
+    if (!/^[0-7]+$/.test(n)) throw new Error('Invalid archive number');
+    return parseInt(n, 8);
+  };
+  for (let offset = 0; offset < bytes.length; ) {
+    const h = bytes.subarray(offset, offset + 512);
+    if (h.every((n) => n === 0)) {
+      ended = true;
+      break;
+    }
+    const checksum = [...h].reduce((sum, n, i) => sum + (i >= 148 && i < 156 ? 32 : n), 0);
+    if (checksum !== octal(h.subarray(148, 156))) throw new Error('Archive checksum mismatch');
+    const size = octal(h.subarray(124, 136));
+    const end = offset + 512 + size;
+    if (!Number.isSafeInteger(size) || size < 0 || end > bytes.length)
+      throw new Error('Truncated source archive');
+    const type = h[156];
+    const name = text(h.subarray(0, 100));
+    const prefix = text(h.subarray(345, 500));
+    const path = `${prefix ? prefix + '/' : ''}${name}`.replace(/\/$/, '');
+    if (type !== 103) {
+      if (
+        !path ||
+        path.length > 200 ||
+        path.startsWith('/') ||
+        /[\\\s\u0000-\u001f\u007f]/.test(path) ||
+        path
+          .split('/')
+          .some(
+            (p) =>
+              !p ||
+              p === '.' ||
+              p === '..' ||
+              /^(?:\.git|\.napplet-space|node_modules|\.env(?:\..*)?|.*\.(?:nsec|ncryptsec|pem|key))$/i.test(
+                p,
+              ),
+          )
+      )
+        throw new Error('Unsafe source archive path');
+      if (type !== 0 && type !== 48 && type !== 53)
+        throw new Error('Source archive links and special entries are not supported');
+      if (type === 53 && size) throw new Error('Invalid archive directory');
+      if (type !== 53) {
+        if (files.has(path)) throw new Error('Duplicate source file');
+        total += size;
+        if (files.size >= MAX_SOURCE_FILES)
+          throw new Error(`Source archive exceeds the ${MAX_SOURCE_FILES} source file limit.`);
+        if (total > 40 * 1024 * 1024)
+          throw new Error('Source archive exceeds the 40 MiB expanded source limit.');
+        files.set(path, bytes.slice(offset + 512, end));
+      }
+    }
+    offset += 512 + Math.ceil(size / 512) * 512;
+  }
+  if (!ended || !files.size) throw new Error('Incomplete source archive');
+  for (const path of files.keys()) {
+    const parts = path.split('/');
+    while (parts.pop() && parts.length)
+      if (files.has(parts.join('/'))) throw new Error('Conflicting source paths');
+  }
+  return files;
+}
+
 type Archive = { bytes: Uint8Array; files: Map<string, Uint8Array> };
 type ArchiveResult = { archive: Archive; error: null } | { archive: null; error: string };
-type Dependencies = {
+export type SourceBrowserDependencies = {
   manifest: (revision: string) => Promise<SignedEvent | null>;
   artifact: (hash: string) => Promise<Uint8Array | null>;
   download: (url: URL, signal: AbortSignal) => Promise<Uint8Array>;
@@ -25,7 +138,6 @@ type Dependencies = {
   manifestBlocked?: (event: SignedEvent) => boolean;
 };
 
-/** Only a signed archive digest can identify the original project. */
 function archiveReference(manifest: SignedEvent) {
   return sourceArchiveReference(manifest.tags);
 }
@@ -42,23 +154,23 @@ function textFile(bytes: Uint8Array) {
 }
 
 /** Read-only source inspection, with the same tar policy as remix. No files are extracted. */
-export function createSourceBrowser(deps: Dependencies) {
+export function createSourceBrowser(deps: SourceBrowserDependencies) {
   const blocked = deps.blocked ?? (() => false);
   const manifestBlocked = deps.manifestBlocked ?? (() => false);
   const cache = new Map<string, { value: ArchiveResult; expires: number; size: number }>();
   const pending = new Map<string, Promise<ArchiveResult>>();
-  let cacheBytes = 0,
-    budgetStart = 0,
-    attempts = 0;
+  let cacheBytes = 0;
+  let budgetStart = 0;
+  let attempts = 0;
+
   async function load(ref: NonNullable<ReturnType<typeof archiveReference>>) {
     if (blocked('hash', ref.hash))
       return { archive: null, error: 'Source archive is unavailable.' } as const;
-    // A standard source URL can stay unchanged across signed revisions.
     const key = JSON.stringify([ref.url.href, ref.hash]);
-    for (const [key, entry] of cache) {
+    for (const [entryKey, entry] of cache) {
       if (entry.expires <= Date.now()) {
         cacheBytes -= entry.size;
-        cache.delete(key);
+        cache.delete(entryKey);
       }
     }
     const old = cache.get(key);
@@ -110,6 +222,7 @@ export function createSourceBrowser(deps: Dependencies) {
     if (!event || event.id !== revision || manifestBlocked(event)) return null;
     return validateManifest(event);
   }
+
   async function original(manifest: SignedEvent): Promise<ArchiveResult> {
     try {
       const ref = archiveReference(manifest);
@@ -123,13 +236,14 @@ export function createSourceBrowser(deps: Dependencies) {
       return { archive: null, error: 'This release has an invalid source archive reference.' };
     }
   }
+
   async function html(hash: string) {
     const bytes = await deps.artifact(hash);
     return bytes && (await sha256(bytes)) === hash ? bytes : null;
   }
 
   return {
-    async readme(revision: string) {
+    async readme(revision: string): Promise<SourceReadme | null> {
       const release = await admitted(revision);
       if (!release) return null;
       const result = await original(release.manifest);
@@ -137,7 +251,7 @@ export function createSourceBrowser(deps: Dependencies) {
       if (blocked('hash', archiveReference(release.manifest)!.hash)) return null;
       const files = [...result.archive.files.keys()].sort();
       const path = [/^readme\.md$/i, /^readme\.markdown$/i, /^readme$/i, /^readme\.(?:txt|rst)$/i]
-        .map((pattern) => files.find((path) => pattern.test(path)))
+        .map((pattern) => files.find((p) => pattern.test(p)))
         .find(Boolean);
       if (!path) return null;
       const file = textFile(result.archive.files.get(path)!);
@@ -151,7 +265,7 @@ export function createSourceBrowser(deps: Dependencies) {
         truncated: lines.length > 10 || excerpt.some((line) => line.length > 1000),
       };
     },
-    async view(input: SourceInput) {
+    async view(input: SourceInput): Promise<SourceView | null> {
       const release = await admitted(input.revision);
       if (!release) return null;
       const { manifest } = release;
@@ -163,7 +277,6 @@ export function createSourceBrowser(deps: Dependencies) {
         if (url.protocol === 'https:' && !url.username && !url.password) sourceUrl = url.href;
       } catch {}
       const result = input.view === 'html' ? null : await original(manifest);
-      // Check visibility again after I/O; cached bytes never override moderation/deletion.
       if (!(await admitted(input.revision))) return null;
       let files = result?.archive?.files;
       if (result?.archive && blocked('hash', archiveReference(manifest)!.hash)) return null;
@@ -173,7 +286,7 @@ export function createSourceBrowser(deps: Dependencies) {
       }
       if (!(await admitted(input.revision))) return null;
       const paths = [...(files ?? new Map<string, Uint8Array>())]
-        .map(([path, bytes]) => ({ path, size: bytes.length }))
+        .map(([p, bytes]) => ({ path: p, size: bytes.length }))
         .sort((a, b) => a.path.localeCompare(b.path, 'en'));
       const licenseFile =
         input.view === 'project'

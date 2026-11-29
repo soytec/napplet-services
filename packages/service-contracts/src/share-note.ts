@@ -31,6 +31,7 @@ export function shareMedia(source: {
 
 type Part = { id: string; label: string; text: string; start: number | null; end: number | null };
 export type ShareDraft = { content: string; parts: Part[] };
+
 export function createShareDraft(source: ShareNoteSource, playerUrl: string): ShareDraft {
   const description = source.description.replace(/\s+/g, ' ').trim();
   const topics = [...new Set(source.topics.map(normalizeTopic).filter(Boolean))]
@@ -65,12 +66,11 @@ export function createShareDraft(source: ShareNoteSource, playerUrl: string): Sh
   return { content, parts };
 }
 
-/** Track each generated fragment through textarea edits; never regenerate the user's prose. */
 export function editShareDraft(draft: ShareDraft, content: string): ShareDraft {
   const old = draft.content;
-  let start = 0,
-    end = old.length,
-    nextEnd = content.length;
+  let start = 0;
+  let end = old.length;
+  let nextEnd = content.length;
   while (start < end && start < nextEnd && old[start] === content[start]) start++;
   while (end > start && nextEnd > start && old[end - 1] === content[nextEnd - 1]) {
     end--;
@@ -82,7 +82,6 @@ export function editShareDraft(draft: ShareDraft, content: string): ShareDraft {
     content,
     parts: draft.parts.map((part) => {
       if (part.start === null || part.end === null) return part;
-      // Insertions at a paragraph boundary belong to newly typed prose.
       if (end <= part.start && (start < part.start || inserted.includes('\n')))
         return { ...part, start: part.start + delta, end: part.end + delta };
       if (start >= part.end && (start > part.end || inserted.includes('\n'))) return part;
@@ -92,7 +91,6 @@ export function editShareDraft(draft: ShareDraft, content: string): ShareDraft {
           ? { ...part, end: next, text: content.slice(part.start, next) }
           : { ...part, start: null, end: null };
       }
-      // A replacement spanning fragments is freeform text, no longer owned by a toggle.
       return { ...part, start: null, end: null };
     }),
   };
@@ -102,9 +100,8 @@ export function toggleSharePart(draft: ShareDraft, id: string): ShareDraft {
   const part = draft.parts.find((p) => p.id === id);
   if (!part) return draft;
   if (part.start !== null && part.end !== null) {
-    let start = part.start,
-      end = part.end;
-    // Remove only the fragment and its adjacent separator, never other prose.
+    let start = part.start;
+    let end = part.end;
     const following = /^\s*/.exec(draft.content.slice(end))![0];
     if (following) end += following.length;
     else start -= /\s*$/.exec(draft.content.slice(0, start))![0].length;
@@ -120,7 +117,6 @@ export function toggleSharePart(draft: ShareDraft, id: string): ShareDraft {
       ),
     };
   }
-  // Restoring a fragment appends it, preserving all freeform edits and their order.
   const prefix = draft.content ? '\n\n' : '';
   const start = draft.content.length + prefix.length;
   return {
@@ -130,12 +126,12 @@ export function toggleSharePart(draft: ShareDraft, id: string): ShareDraft {
 }
 
 export const MAX_SHARE_CHARACTERS = 10000;
+
 export function shareNoteTemplate(content: string, media?: ShareMedia) {
   if (!content.trim()) throw new Error('Write a note before posting.');
   if (content.length > MAX_SHARE_CHARACTERS)
     throw new Error('Keep the note under 10,000 characters.');
   const urls = new Set(content.match(/https?:\/\/[^\s<>"`]+/g) ?? []);
-  // URL fragments aren't hashtags. Tags follow the actual edited text, not hidden defaults.
   const prose = content.replace(/https?:\/\/[^\s<>"`]+/g, '');
   const topics = new Set<string>();
   for (const match of prose.matchAll(/(?:^|[\s(])#([^\s#]+)/gu)) {

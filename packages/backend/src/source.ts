@@ -8,8 +8,8 @@ import { readPublicCatalog, resolvePublicNapplet } from './public-catalog';
 import { indexedRevision, indexStore } from './indexed-catalog';
 import { fetchPublicBytes } from './blossom';
 
-import { createSourceBrowser as createBrowser, sourceInput } from '../../client/src/source';
-export { sourceInput, SOURCE_TEXT_LIMIT } from '../../client/src/source';
+import { createSourceBrowser as createBrowser, sourceInput } from '@soytec/service-contracts/source';
+export { sourceInput, SOURCE_TEXT_LIMIT } from '@soytec/service-contracts/source';
 export const createSourceBrowser = (deps: Parameters<typeof createBrowser>[0]) =>
   createBrowser({
     blocked: (type, target) => blocked(type as any, target),

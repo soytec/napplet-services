@@ -375,7 +375,7 @@ test('verified addressed zap receipts survive replacement when the old manifest 
     );
     expect(totals).toMatchObject({ zapCount: 1, msats: 21000 });
     // The browser reader applies the same target and cryptographic receipt checks.
-    const browser = await import('../../client/src/zaps');
+    const browser = await import('@soytec/service-contracts/zaps');
     expect(
       (await browser.verifiedZapReceipt(receipt, socialScope(next), targets, endpoint)).msats,
     ).toBe(21000);

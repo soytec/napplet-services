@@ -1,6 +1,10 @@
 import { MAX_ASSET_BYTES } from '@soytec/creator/assets';
 import { readBytes } from '@soytec/runtime/bytes';
 import { DiagnosticError, diagnose } from '@soytec/protocol/diagnostics';
+import {
+  CONTRACT_VERSION_HEADER,
+  HOSTED_STUDIO_CONTRACT_VERSION,
+} from '@soytec/service-contracts/version';
 import type { StudioStreamEvent } from '../types';
 import type { StudioSessions } from './sessions';
 import type { OwnerStudios } from './owners';
@@ -34,6 +38,7 @@ export function studioHttp(options: {
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+    [CONTRACT_VERSION_HEADER]: String(HOSTED_STUDIO_CONTRACT_VERSION),
   };
   let authorizations = 0,
     windowStart = Date.now(),
@@ -68,8 +73,24 @@ export function studioHttp(options: {
     if (options.previews && url.pathname.startsWith('/api/studio/preview/'))
       return options.previews.fetch(request);
     try {
+      const requestedContract = request.headers.get(CONTRACT_VERSION_HEADER);
+      if (
+        requestedContract !== null &&
+        requestedContract !== String(HOSTED_STUDIO_CONTRACT_VERSION)
+      )
+        return json(
+          {
+            error: `Unsupported Studio contract version "${requestedContract}". Reload the tab to upgrade to v${HOSTED_STUDIO_CONTRACT_VERSION}.`,
+            code: 'CONTRACT_VERSION_MISMATCH',
+          },
+          426,
+        );
       if (url.pathname === '/api/studio/config' && request.method === 'GET')
-        return json({ mode: 'hosted', transport: 'https-sse' });
+        return json({
+          mode: 'hosted',
+          transport: 'https-sse',
+          contractVersion: HOSTED_STUDIO_CONTRACT_VERSION,
+        });
       if (url.pathname === '/api/studio/session' && request.method === 'POST') {
         if (Date.now() - windowStart > 60000) {
           windowStart = Date.now();
