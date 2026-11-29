@@ -32,7 +32,8 @@ u=urllib.parse.urlsplit(origin)
 assert u.scheme=='https' and u.hostname and '.' in u.hostname and not u.username and not u.password and not u.port and not u.query and not u.fragment
 assert origin==urllib.parse.urlunsplit(('https',u.netloc,'','',''))
 image=os.environ['STUDIO_INSTALL_IMAGE'];profile=os.environ['STUDIO_INSTALL_PROFILE']
-value=dict(origin=origin,port=19352,directory='/var/lib/napplet-studio/data',soyli=['/opt/napplet-space/current/bin/bun','--no-env-file','/opt/napplet-space/current/apps/cli/src/index.ts'],image=image,profile=profile,admitted=['*'],networkPolicy='public-https-only')
+soyli_bin=os.environ.get('STUDIO_SOYLI_BIN','/opt/napplet-space/current/bin/soyli')
+value=dict(origin=origin,port=19352,directory='/var/lib/napplet-studio/data',soyli=[soyli_bin],image=image,profile=profile,admitted=['*'],networkPolicy='public-https-only')
 with open(sys.argv[1],'x') as f: json.dump(value,f,indent=2)
 PY
 "$app_root/current/bin/bun" "$source_root/apps/studio/hosting/egress.ts" "$uid" "$@" > /etc/napplet-space/studio.nft.next
