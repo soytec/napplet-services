@@ -8,6 +8,54 @@ import { cleanEnvironment, openCodeAgent, type Agent } from './agent';
 import { workerConfig } from './worker-client';
 import { reportProcessGroups } from './process';
 import { diagnose, DiagnosticError } from '@soytec/protocol/diagnostics';
+import { sha256, MAX_READ_ARTIFACT_BYTES } from '@soytec/protocol/artifact';
+import { regularFile } from '@soytec/creator/publish/project';
+
+async function openWorkerPreview(directory: string) {
+  const config = JSON.parse(new TextDecoder().decode(await regularFile(directory, 'napplet.json', 16384))) as {
+    entry: 'index.html' | 'dist/index.html';
+    title?: string;
+  };
+  const artifact = await regularFile(directory, config.entry, MAX_READ_ARTIFACT_BYTES);
+  const artifactHash = await sha256(artifact);
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request) {
+      const { pathname } = new URL(request.url);
+      const baseHeaders = {
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+      };
+      if (request.method !== 'GET') return new Response(null, { status: 405, headers: baseHeaders });
+      if (pathname === '/') {
+        return new Response('<!doctype html><title>Studio preview</title><p>Preparing preview</p>', {
+          headers: { ...baseHeaders, 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (pathname === '/revision') {
+        return Response.json({ artifactHash, title: config.title ?? 'Draft' }, { headers: baseHeaders });
+      }
+      if (pathname === `/artifacts/${artifactHash}`) {
+        return new Response(artifact, {
+          headers: {
+            ...baseHeaders,
+            'Content-Type': 'application/octet-stream',
+            'Content-Security-Policy': "sandbox; default-src 'none'; frame-ancestors 'none'",
+          },
+        });
+      }
+      return new Response(null, { status: 404, headers: baseHeaders });
+    },
+  });
+  return {
+    url: server.url.href,
+    stop: () => {
+      void server.stop(true);
+    },
+  };
+}
 
 if (!process.send) throw new Error('Studio worker requires its private IPC supervisor.');
 const send = (message: unknown) => {
@@ -91,6 +139,7 @@ process.on('message', async (value: any) => {
         env,
         agent,
         connections: settings,
+        preview: openWorkerPreview,
       });
       await studio.initialize();
       await settings.initialize(

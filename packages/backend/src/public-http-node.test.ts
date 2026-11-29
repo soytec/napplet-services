@@ -7,7 +7,7 @@ test('the public HTTPS worker runs from a private draft directory and preserves 
   const cwd = await mkdtemp(join(tmpdir(), 'soy-http-worker-'));
   try {
     const entry = new URL('./public-http-node.ts', import.meta.url).pathname;
-    const diagnostics = new URL('../../diagnostics/src/index.ts', import.meta.url).pathname;
+    const diagnostics = Bun.resolveSync('@soytec/protocol/diagnostics', import.meta.dir);
     const child = Bun.spawn(
       [
         process.execPath,
