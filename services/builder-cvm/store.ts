@@ -316,6 +316,9 @@ export class BuilderCvmStore {
         session_id TEXT NOT NULL,
         owner_pubkey TEXT NOT NULL,
         idempotency_key TEXT NOT NULL,
+        tool_name TEXT NOT NULL DEFAULT 'start_session',
+        checkpoint_id TEXT,
+        resume_mode TEXT,
         ordinal INTEGER NOT NULL,
         kind TEXT NOT NULL,
         prompt TEXT,
@@ -476,7 +479,8 @@ export class BuilderCvmStore {
     const tx = this.db.transaction(() => {
       const orphaned = this.db
         .query(
-          `SELECT action_id, operation_id, session_id, owner_pubkey, idempotency_key, kind
+          `SELECT action_id, operation_id, session_id, owner_pubkey, idempotency_key,
+                  tool_name, checkpoint_id, resume_mode, kind
            FROM session_actions WHERE state = 'dispatching'`,
         )
         .all() as Array<{
@@ -485,6 +489,9 @@ export class BuilderCvmStore {
         session_id: string;
         owner_pubkey: string;
         idempotency_key: string;
+        tool_name: string;
+        checkpoint_id: string | null;
+        resume_mode: string | null;
         kind: string;
       }>;
       for (const row of orphaned) {
@@ -522,16 +529,51 @@ export class BuilderCvmStore {
             'Process restarted while provider action was dispatching; provider usage outcome is unconfirmed and requires reconciliation.',
             now,
           );
-        const toolName = row.kind === 'create' ? 'start_session' : 'revise_session';
+
+        let checkpointRef: string | null = null;
+        if (row.checkpoint_id) {
+          const cpRow = this.db
+            .query(`SELECT reference FROM checkpoints WHERE checkpoint_id = ? AND owner_pubkey = ?`)
+            .get(row.checkpoint_id, row.owner_pubkey) as { reference: string } | null;
+          checkpointRef = cpRow?.reference ?? null;
+          this.db
+            .query(
+              `UPDATE checkpoints SET state = 'reconciliation_pending', updated_at_ms = ?
+               WHERE checkpoint_id = ? AND owner_pubkey = ? AND state = 'bound'`,
+            )
+            .run(now, row.checkpoint_id, row.owner_pubkey);
+        } else {
+          this.db
+            .query(
+              `UPDATE checkpoints SET state = 'reconciliation_pending', updated_at_ms = ?
+               WHERE session_id = ? AND owner_pubkey = ? AND state = 'bound'`,
+            )
+            .run(now, row.session_id, row.owner_pubkey);
+        }
+
+        const toolName =
+          row.tool_name || (row.kind === 'create' ? 'start_session' : 'revise_session');
         const accountId = accountIdForPubkey(row.owner_pubkey);
-        const uncertainResponse: SessionActionResult = {
-          status: 'usage_unknown',
-          code: 'USAGE_UNKNOWN',
-          accountId,
-          sessionId: row.session_id,
-          nextAction: 'billing_reconciliation',
-          operationId: row.operation_id,
-        };
+        const recoveredResponse: SessionActionResult | ResumeSessionResult =
+          toolName === 'resume_session' &&
+          row.resume_mode === 'session_checkpoint' &&
+          row.checkpoint_id &&
+          checkpointRef
+            ? {
+                status: 'reconciliation_pending',
+                code: 'RESUME_ACTION_RECONCILIATION',
+                sessionId: row.session_id,
+                checkpointId: row.checkpoint_id,
+                pendingActionReference: checkpointRef,
+              }
+            : {
+                status: 'usage_unknown',
+                code: 'USAGE_UNKNOWN',
+                accountId,
+                sessionId: row.session_id,
+                nextAction: 'billing_reconciliation',
+                operationId: row.operation_id,
+              };
         this.db
           .query(
             `UPDATE idempotency_records
@@ -539,7 +581,7 @@ export class BuilderCvmStore {
              WHERE owner_pubkey = ? AND tool_name = ? AND idempotency_key = ?`,
           )
           .run(
-            JSON.stringify(uncertainResponse),
+            JSON.stringify(recoveredResponse),
             now,
             row.owner_pubkey,
             toolName,
@@ -837,33 +879,49 @@ export class BuilderCvmStore {
     expiresAtMs?: number;
     spentTokenHash?: string;
     wireResponse: unknown;
-  }): { alreadySettled: boolean; tokenAlreadySpent: boolean } {
+  }): { alreadySettled: boolean; tokenAlreadySpent: boolean; mismatched: boolean } {
     assertPubkey(input.ownerPubkey);
     const now = this.now();
     const tx = this.db.transaction(() => {
       const acct = this.ensureAccount(input.ownerPubkey);
       const existing = this.db
-        .query(`SELECT state FROM top_ups WHERE top_up_id = ? AND owner_pubkey = ?`)
-        .get(input.topUpId, input.ownerPubkey) as { state: string } | null;
+        .query(`SELECT state, amount, pmi, mode FROM top_ups WHERE top_up_id = ? AND owner_pubkey = ?`)
+        .get(input.topUpId, input.ownerPubkey) as
+        | { state: string; amount: string; pmi: string; mode: string }
+        | null;
 
-      if (existing?.state === 'settled') {
-        this.saveIdempotency(
-          input.ownerPubkey,
-          'top_up',
-          input.idempotencyKey,
-          input.requestHash,
-          'completed',
-          input.wireResponse,
-        );
-        return { alreadySettled: true, tokenAlreadySpent: false };
+      if (existing) {
+        if (
+          BigInt(existing.amount) !== input.amountSat ||
+          existing.pmi !== input.pmi ||
+          existing.mode !== input.mode
+        ) {
+          return { alreadySettled: false, tokenAlreadySpent: false, mismatched: true };
+        }
+        if (existing.state === 'settled') {
+          this.saveIdempotency(
+            input.ownerPubkey,
+            'top_up',
+            input.idempotencyKey,
+            input.requestHash,
+            'completed',
+            input.wireResponse,
+          );
+          return { alreadySettled: true, tokenAlreadySpent: false, mismatched: false };
+        }
+        if (existing.state === 'failed' || existing.state === 'expired') {
+          return { alreadySettled: false, tokenAlreadySpent: false, mismatched: true };
+        }
       }
+
+      const creditSat = existing ? BigInt(existing.amount) : input.amountSat;
 
       if (input.state === 'settled' && input.spentTokenHash) {
         const spent = this.db
           .query(`SELECT top_up_id FROM spent_payment_tokens WHERE token_hash = ?`)
           .get(input.spentTokenHash) as { top_up_id: string } | null;
         if (spent && spent.top_up_id !== input.topUpId) {
-          return { alreadySettled: false, tokenAlreadySpent: true };
+          return { alreadySettled: false, tokenAlreadySpent: true, mismatched: false };
         }
         this.db
           .query(
@@ -887,7 +945,7 @@ export class BuilderCvmStore {
             input.idempotencyKey,
             input.pmi,
             input.mode,
-            input.amountSat.toString(),
+            creditSat.toString(),
             input.state,
             input.status ?? null,
             input.paymentRequest ?? null,
@@ -914,7 +972,7 @@ export class BuilderCvmStore {
       }
 
       if (input.state === 'settled') {
-        const nextSettled = acct.settledBalance + input.amountSat;
+        const nextSettled = acct.settledBalance + creditSat;
         const nextAvailable = nextSettled - acct.heldBalance;
         this.db
           .query(
@@ -924,7 +982,7 @@ export class BuilderCvmStore {
         this.appendLedgerEntry({
           ownerPubkey: input.ownerPubkey,
           kind: 'credit',
-          amount: input.amountSat,
+          amount: creditSat,
           settledAvailable: nextAvailable,
           held: acct.heldBalance,
           sessionSpend: 0n,
@@ -941,7 +999,7 @@ export class BuilderCvmStore {
           : 'pending',
         input.wireResponse,
       );
-      return { alreadySettled: false, tokenAlreadySpent: false };
+      return { alreadySettled: false, tokenAlreadySpent: false, mismatched: false };
     });
     return tx();
   }
@@ -1495,12 +1553,12 @@ export class BuilderCvmStore {
       this.db
         .query(
           `INSERT INTO session_actions
-           (action_id, operation_id, session_id, owner_pubkey, idempotency_key, ordinal, kind, prompt,
-            state, expected_version, result_version, maximum, confirmed_spend, usage_json, lines_json,
-            profile_id, price_card_id, provider, model, reconciliation_state, reconciliation_evidence_id,
-            diagnostic_code, duration_ms, created_at_ms, completed_at_ms)
-           VALUES (?, ?, ?, ?, ?, 1, 'create', ?, 'dispatching', 0, NULL, ?, NULL, NULL, NULL,
-                   ?, ?, ?, ?, 'not_required', NULL, 'none', NULL, ?, NULL)`,
+           (action_id, operation_id, session_id, owner_pubkey, idempotency_key, tool_name, checkpoint_id, resume_mode,
+            ordinal, kind, prompt, state, expected_version, result_version, maximum, confirmed_spend,
+            usage_json, lines_json, profile_id, price_card_id, provider, model, reconciliation_state,
+            reconciliation_evidence_id, diagnostic_code, duration_ms, created_at_ms, completed_at_ms)
+           VALUES (?, ?, ?, ?, ?, 'start_session', NULL, NULL, 1, 'create', ?, 'dispatching', 0, NULL, ?, NULL,
+                   NULL, NULL, ?, ?, ?, ?, 'not_required', NULL, 'none', NULL, ?, NULL)`,
         )
         .run(
           actionId,
@@ -1629,7 +1687,8 @@ export class BuilderCvmStore {
       if (
         !admission ||
         admission.state !== 'active' ||
-        (admission.session_id !== null && admission.session_id !== session.session_id)
+        session.admission_reference !== input.admissionReference ||
+        admission.session_id !== session.session_id
       ) {
         return { kind: 'immediate', response: { status: 'denied', code: 'ADMISSION_NOT_FOUND_OR_DENIED' } };
       }
@@ -1785,17 +1844,6 @@ export class BuilderCvmStore {
         if (verified.ok) currentArtifact = verified.artifact;
       }
 
-      if (admission.session_id === null) {
-        this.db
-          .query(`UPDATE admissions SET session_id = ?, updated_at_ms = ? WHERE admission_reference = ?`)
-          .run(session.session_id, now, input.admissionReference);
-        this.db
-          .query(
-            `UPDATE sessions SET admission_reference = ?, maximum = ?, updated_at_ms = ? WHERE session_id = ?`,
-          )
-          .run(input.admissionReference, admission.approved_cap, now, session.session_id);
-      }
-
       const ordinalRow = this.db
         .query(`SELECT COALESCE(MAX(ordinal), 0) AS max_ord FROM session_actions WHERE session_id = ?`)
         .get(session.session_id) as { max_ord: number };
@@ -1815,12 +1863,12 @@ export class BuilderCvmStore {
       this.db
         .query(
           `INSERT INTO session_actions
-           (action_id, operation_id, session_id, owner_pubkey, idempotency_key, ordinal, kind, prompt,
-            state, expected_version, result_version, maximum, confirmed_spend, usage_json, lines_json,
-            profile_id, price_card_id, provider, model, reconciliation_state, reconciliation_evidence_id,
-            diagnostic_code, duration_ms, created_at_ms, completed_at_ms)
-           VALUES (?, ?, ?, ?, ?, ?, 'revise', ?, 'dispatching', ?, NULL, ?, NULL, NULL, NULL,
-                   ?, ?, ?, ?, 'not_required', NULL, 'none', NULL, ?, NULL)`,
+           (action_id, operation_id, session_id, owner_pubkey, idempotency_key, tool_name, checkpoint_id, resume_mode,
+            ordinal, kind, prompt, state, expected_version, result_version, maximum, confirmed_spend,
+            usage_json, lines_json, profile_id, price_card_id, provider, model, reconciliation_state,
+            reconciliation_evidence_id, diagnostic_code, duration_ms, created_at_ms, completed_at_ms)
+           VALUES (?, ?, ?, ?, ?, 'revise_session', NULL, NULL, ?, 'revise', ?, 'dispatching', ?, NULL, ?, NULL,
+                   NULL, NULL, ?, ?, ?, ?, 'not_required', NULL, 'none', NULL, ?, NULL)`,
         )
         .run(
           actionId,
@@ -2761,12 +2809,12 @@ export class BuilderCvmStore {
         this.db
           .query(
             `INSERT INTO session_actions
-             (action_id, operation_id, session_id, owner_pubkey, idempotency_key, ordinal, kind, prompt,
-              state, expected_version, result_version, maximum, confirmed_spend, usage_json, lines_json,
-              profile_id, price_card_id, provider, model, reconciliation_state, reconciliation_evidence_id,
-              diagnostic_code, duration_ms, created_at_ms, completed_at_ms)
-             VALUES (?, ?, ?, ?, ?, 1, 'create', ?, 'dispatching', 0, NULL, ?, NULL, NULL, NULL,
-                     ?, ?, ?, ?, 'not_required', NULL, 'none', NULL, ?, NULL)`,
+             (action_id, operation_id, session_id, owner_pubkey, idempotency_key, tool_name, checkpoint_id, resume_mode,
+              ordinal, kind, prompt, state, expected_version, result_version, maximum, confirmed_spend,
+              usage_json, lines_json, profile_id, price_card_id, provider, model, reconciliation_state,
+              reconciliation_evidence_id, diagnostic_code, duration_ms, created_at_ms, completed_at_ms)
+             VALUES (?, ?, ?, ?, ?, 'resume_session', ?, 'pending_action', 1, 'create', ?, 'dispatching', 0, NULL, ?, NULL,
+                     NULL, NULL, ?, ?, ?, ?, 'not_required', NULL, 'none', NULL, ?, NULL)`,
           )
           .run(
             actionId,
@@ -2774,6 +2822,7 @@ export class BuilderCvmStore {
             sessionId,
             input.ownerPubkey,
             args.idempotencyKey,
+            cp.checkpoint_id,
             idea.slice(0, 512),
             cp.maximum,
             input.profileId,
@@ -2823,12 +2872,15 @@ export class BuilderCvmStore {
         };
       }
 
-      // Variant A: Session checkpoint resume (requires capApprovalReference & matching session version)
+      // Variant A: Session checkpoint resume (requires needs_top_up checkpoint, non-fenced session, capApprovalReference & matching session version)
       if (!cp.session_id || cp.session_id !== args.sessionId) {
         return {
           kind: 'denied',
           response: { status: 'denied', code: 'RESUME_CHECKPOINT_NOT_FOUND_OR_DENIED' },
         };
+      }
+      if (cp.state !== 'needs_top_up') {
+        return { kind: 'denied', response: { status: 'denied', code: 'RESUME_STALE_OR_CONFLICTING' } };
       }
       const session = this.db
         .query(
@@ -2850,6 +2902,14 @@ export class BuilderCvmStore {
           kind: 'denied',
           response: { status: 'denied', code: 'RESUME_CHECKPOINT_NOT_FOUND_OR_DENIED' },
         };
+      }
+      if (
+        session.state === 'active' ||
+        session.state === 'usage_unknown' ||
+        session.state === 'billing_invariant_failed' ||
+        session.state === 'expired'
+      ) {
+        return { kind: 'denied', response: { status: 'denied', code: 'RESUME_STALE_OR_CONFLICTING' } };
       }
       if (session.version !== args.expectedSessionVersion) {
         return { kind: 'denied', response: { status: 'denied', code: 'RESUME_STALE_OR_CONFLICTING' } };
@@ -2914,12 +2974,12 @@ export class BuilderCvmStore {
       this.db
         .query(
           `INSERT INTO session_actions
-           (action_id, operation_id, session_id, owner_pubkey, idempotency_key, ordinal, kind, prompt,
-            state, expected_version, result_version, maximum, confirmed_spend, usage_json, lines_json,
-            profile_id, price_card_id, provider, model, reconciliation_state, reconciliation_evidence_id,
-            diagnostic_code, duration_ms, created_at_ms, completed_at_ms)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'dispatching', ?, NULL, ?, NULL, NULL, NULL,
-                   ?, ?, ?, ?, 'not_required', NULL, 'none', NULL, ?, NULL)`,
+           (action_id, operation_id, session_id, owner_pubkey, idempotency_key, tool_name, checkpoint_id, resume_mode,
+            ordinal, kind, prompt, state, expected_version, result_version, maximum, confirmed_spend,
+            usage_json, lines_json, profile_id, price_card_id, provider, model, reconciliation_state,
+            reconciliation_evidence_id, diagnostic_code, duration_ms, created_at_ms, completed_at_ms)
+           VALUES (?, ?, ?, ?, ?, 'resume_session', ?, 'session_checkpoint', ?, ?, ?, 'dispatching', ?, NULL, ?, NULL,
+                   NULL, NULL, ?, ?, ?, ?, 'not_required', NULL, 'none', NULL, ?, NULL)`,
         )
         .run(
           actionId,
@@ -2927,6 +2987,7 @@ export class BuilderCvmStore {
           session.session_id,
           input.ownerPubkey,
           input.args.idempotencyKey,
+          cp.checkpoint_id,
           ordinal,
           actionType,
           prompt.slice(0, 512),

@@ -178,6 +178,100 @@ describe('HostedStudioWorkerAdapter', () => {
         expect(missingProfile.code).toBe('WORKER_OR_ARTIFACT_FAILED');
         expect(missingProfile.retryable).toBe(false);
       }
+
+      // Verify hostile sourceFiles paths (traversal, .git, backslash, NUL, leading slash) are never written!
+      const seenFiles: string[] = [];
+      const containmentAdapter = new HostedStudioWorkerAdapter({
+        jobs: {
+          async run(files, command) {
+            if (command.includes('/opt/studio/job-entry.js')) {
+              seenFiles.push(...Object.keys(files));
+              return { files, output: 'ok' };
+            }
+            return {
+              files: {
+                '.studio-result/result.json': Buffer.from(
+                  JSON.stringify({ profile: 'standalone', browser: 'chromium' }),
+                ).toString('base64'),
+              },
+              output: 'ok',
+            };
+          },
+        },
+        connections,
+        modelProfile: DEFAULT_FIXTURE_MODEL_PROFILE,
+        priceCard: DEFAULT_FIXTURE_PRICE_CARD,
+        selectProfile: async () => null,
+        inspect: async (root, network, pubkey) => {
+          const safeBytes = new TextEncoder().encode('<!doctype html><html><body>Safe</body></html>');
+          return {
+            root,
+            plan: {
+              network,
+              pubkey,
+              identifier: 'safe-app',
+              title: 'Safe',
+              description: 'Safe',
+              license: 'MIT',
+              requires: [],
+              topics: [],
+              servers: [],
+              targets: {
+                relay: 'wss://napplet.soy/relay',
+                blossom: 'https://blossom.napplet.soy',
+                grasp: 'https://git.napplet.soy',
+                site: 'https://napplet.soy',
+                mirrors: [],
+              },
+              files: [{ path: 'index.html', hash: sha256Hex(safeBytes), size: safeBytes.byteLength }],
+              artifactHash: sha256Hex(safeBytes),
+              sourceBytes: safeBytes.byteLength,
+              sourceCommit: 'a'.repeat(40),
+            },
+            contents: new Map([['index.html', safeBytes]]),
+            fingerprint: sha256Hex(safeBytes),
+            repository: undefined,
+          };
+        },
+      });
+
+      const safeHtml = new TextEncoder().encode('<!doctype html><html><body>Safe</body></html>');
+      const contained = await containmentAdapter.execute({
+        kind: 'revise',
+        sessionId: 'ses:c',
+        operationId: 'op:c',
+        prompt: 'Revise safely',
+        maximumSat: 500n,
+        expectedVersion: 1,
+        ownerPubkey: 'c'.repeat(64),
+        remixHtmlBytes: null,
+        currentArtifact: {
+          artifactId: `artifact:sha256:${sha256Hex(safeHtml)}`,
+          sessionId: 'ses:c',
+          ownerPubkey: 'c'.repeat(64),
+          artifactVersion: 1,
+          aggregateSha256: sha256Hex(safeHtml),
+          runtimeVariant: 'soytec-hosted-docker-v1',
+          title: 'Safe',
+          description: 'Safe',
+          htmlBytes: safeHtml,
+          files: [],
+          requiredCapabilities: [],
+          optionalCapabilities: [],
+          capabilityDigest: '0'.repeat(64),
+          sourceFiles: {
+            'index.html': '<!doctype html><html><body>Safe</body></html>',
+            '../outside.txt': 'escape',
+            '/etc/passwd': 'abs',
+            '.git/config': 'poisoned',
+            'a\\b.txt': 'backslash',
+            'null\0byte.txt': 'nul',
+          },
+          createdAtMs: Date.now(),
+        },
+      });
+      expect(contained.status).toBe('completed');
+      expect(seenFiles).toEqual(['index.html']);
     } finally {
       await rm(connDir, { recursive: true, force: true });
     }

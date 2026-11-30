@@ -1,11 +1,11 @@
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { sourceGit } from '@soytec/creator/grasp';
 import { inspectProject } from '@soytec/creator/publish/project';
 import { checkReportSchema } from '@soytec/creator/publish/check-report';
 import { DiagnosticError } from '@soytec/protocol/diagnostics';
-import { ContainerJobs } from '../../apps/studio/hosting/container.ts';
+import { ContainerJobs, jobPath } from '../../apps/studio/hosting/container.ts';
 import { HostedTools } from '../../apps/studio/hosting/runner.ts';
 import { selectToolchainProfile } from '../../apps/studio/hosting/toolchain-profile.ts';
 import { validateCaptureSize } from '../../apps/studio/publish-check.ts';
@@ -312,10 +312,12 @@ export class HostedStudioWorkerAdapter implements BuilderWorkerAdapter {
 
     try {
       // Seed ephemeral workspace from prior verified artifact, remix basis, or standalone starter.
+      const resolvedWorkspace = resolve(workspace);
       if (request.currentArtifact && Object.keys(request.currentArtifact.sourceFiles).length > 0) {
         for (const [relPath, text] of Object.entries(request.currentArtifact.sourceFiles)) {
-          if (relPath.includes('..') || relPath.startsWith('/')) continue;
-          const target = join(workspace, relPath);
+          if (!jobPath(relPath)) continue;
+          const target = resolve(resolvedWorkspace, relPath);
+          if (!target.startsWith(resolvedWorkspace + sep)) continue;
           await mkdir(dirname(target), { recursive: true });
           await writeFile(target, text, 'utf8');
         }

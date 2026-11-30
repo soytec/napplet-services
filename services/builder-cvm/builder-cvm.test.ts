@@ -1186,6 +1186,8 @@ describe('BuilderCvmService — napplet-cvm-v1 invariants', () => {
       if (reconciled.status === 'complete') {
         expect(reconciled.ownerEventId).toBe(aliceSigned.id);
         expect(reconciled.safeRelayEvidenceCount).toBe(1);
+        // Unverified manifest `server` tags must never be counted as confirmed Blossom uploads.
+        expect(reconciled.safeServerEvidenceCount).toBe(0);
       }
       expect(h.relay.published).toHaveLength(1);
       expect(h.relay.published[0].id).toBe(aliceSigned.id);
@@ -1264,6 +1266,277 @@ describe('BuilderCvmService — napplet-cvm-v1 invariants', () => {
       expect(pm2Cfg.apps[0].env.BUILDER_CVM_MODE).toBe('production');
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('regression: top_up by topUpId rejects sat inflation / pmi / mode mismatch and short-circuits terminal states', async () => {
+    const h = await withHarness();
+    try {
+      const alice = makeIdentity();
+
+      // Issue a 10-sat Lightning invoice
+      const pending = await h.service.topUp(
+        alice.pk,
+        { idempotencyKey: 'ln-10-init', pmi: PMI_LIGHTNING_BOLT11, mode: 'transparent', amount: '10' },
+        { requestEventId: 'ev-ln-1', tags: buildLightningPaymentTags('transparent') },
+      );
+      expect('topUpId' in pending && pending.state === 'pending').toBe(true);
+      if (!('topUpId' in pending)) throw new Error('expected topUpId');
+
+      expect(h.lightning.markInvoicePaid(pending.topUpId)).toBe(true);
+
+      // Attack 1: attempt to reconcile the 10-sat invoice with inflated amount "100000" under a new idempotencyKey
+      const inflated = await h.service.topUp(
+        alice.pk,
+        {
+          idempotencyKey: 'ln-10-inflate',
+          topUpId: pending.topUpId,
+          pmi: PMI_LIGHTNING_BOLT11,
+          mode: 'transparent',
+          amount: '100000',
+        },
+        { requestEventId: 'ev-ln-2', tags: buildLightningPaymentTags('transparent') },
+      );
+      expect(inflated).toMatchObject({ status: 'denied', code: 'TOP_UP_MISMATCH' });
+      expect(h.service.accountStatus(alice.pk).settledBalance).toBe('0');
+
+      // Attack 2: mismatched mode
+      const wrongMode = await h.service.topUp(
+        alice.pk,
+        {
+          idempotencyKey: 'ln-10-mode',
+          topUpId: pending.topUpId,
+          pmi: PMI_LIGHTNING_BOLT11,
+          mode: 'explicit_gating',
+          amount: '10',
+        },
+        { requestEventId: 'ev-ln-3', tags: buildLightningPaymentTags('explicit_gating') },
+      );
+      expect(wrongMode).toMatchObject({ status: 'denied', code: 'TOP_UP_MISMATCH' });
+
+      // Attack 3: mismatched pmi
+      const cashuFaucet = await h.service.developmentFaucet(alice.pk, { amount: '10' });
+      const wrongPmi = await h.service.topUp(
+        alice.pk,
+        {
+          idempotencyKey: 'ln-10-pmi',
+          topUpId: pending.topUpId,
+          pmi: PMI_CASHU_V4_DIRECT,
+          mode: 'transparent',
+          amount: '10',
+        },
+        {
+          requestEventId: 'ev-ln-4',
+          tags: buildCashuDirectPaymentTags(String(cashuFaucet.token), 'transparent'),
+        },
+      );
+      expect(wrongPmi).toMatchObject({ status: 'denied', code: 'TOP_UP_MISMATCH' });
+      expect(h.service.accountStatus(alice.pk).settledBalance).toBe('0');
+
+      // Direct checkTopUp adapter also enforces exact invoice amount
+      const directAdapterMismatch = await h.lightning.checkTopUp({
+        ownerPubkey: alice.pk,
+        topUpId: pending.topUpId,
+        amountSat: 100000n,
+      });
+      expect(directAdapterMismatch.state).toBe('failed');
+      expect(directAdapterMismatch.failureCode).toBe('TOP_UP_AMOUNT_MISMATCH');
+
+      // Legitimate reconciliation credits exact persisted 10 sats
+      const settled = await h.service.topUp(
+        alice.pk,
+        {
+          idempotencyKey: 'ln-10-settle',
+          topUpId: pending.topUpId,
+          pmi: PMI_LIGHTNING_BOLT11,
+          mode: 'transparent',
+          amount: '10',
+        },
+        { requestEventId: 'ev-ln-5', tags: buildLightningPaymentTags('transparent') },
+      );
+      expect('state' in settled && settled.state === 'settled' && settled.amount === '10').toBe(true);
+      expect(h.service.accountStatus(alice.pk).settledBalance).toBe('10');
+
+      // Terminal-state re-poll with a brand-new idempotencyKey short-circuits without re-crediting
+      const postTerminal = await h.service.topUp(
+        alice.pk,
+        {
+          idempotencyKey: 'ln-10-post-terminal',
+          topUpId: pending.topUpId,
+          pmi: PMI_LIGHTNING_BOLT11,
+          mode: 'transparent',
+          amount: '10',
+        },
+        { requestEventId: 'ev-ln-6', tags: buildLightningPaymentTags('transparent') },
+      );
+      expect('state' in postTerminal && postTerminal.state === 'settled' && postTerminal.amount === '10').toBe(true);
+      expect(h.service.accountStatus(alice.pk).settledBalance).toBe('10');
+
+      // Post-terminal attempt with inflated amount is still denied
+      const postTerminalInflate = await h.service.topUp(
+        alice.pk,
+        {
+          idempotencyKey: 'ln-10-post-inflate',
+          topUpId: pending.topUpId,
+          pmi: PMI_LIGHTNING_BOLT11,
+          mode: 'transparent',
+          amount: '99999',
+        },
+        { requestEventId: 'ev-ln-7', tags: buildLightningPaymentTags('transparent') },
+      );
+      expect(postTerminalInflate).toMatchObject({ status: 'denied', code: 'TOP_UP_MISMATCH' });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test('regression: Variant A resume guards (checkpoint/session states), admission-rebind denial, and interrupted resume_session crash recovery', async () => {
+    const h = await withHarness();
+    try {
+      const alice = makeIdentity();
+      await fundViaCashu(h.service, alice.pk, '1500', 'tu-guard');
+
+      const adm1 = h.service.fundedAdmission(alice.pk, {
+        idempotencyKey: 'adm-g1',
+        requestedCap: '200',
+        unit: 'sat',
+      });
+      const adm2 = h.service.fundedAdmission(alice.pk, {
+        idempotencyKey: 'adm-g2',
+        requestedCap: '400',
+        unit: 'sat',
+      });
+      if (adm1.status !== 'accepted' || adm2.status !== 'accepted') throw new Error('expected accepted');
+
+      const start = await h.service.startSession(alice.pk, {
+        admissionReference: adm1.admissionReference,
+        idempotencyKey: 'start-g1',
+        maximum: '150',
+        idea: 'Guard test app',
+      });
+      if (start.status !== 'completed' || !('code' in start)) throw new Error('expected completed');
+
+      // 1. Attempting revise_session with a DIFFERENT unbound admission (adm2) must be denied (no stranded hold!)
+      const rebindAttempt = await h.service.reviseSession(alice.pk, {
+        sessionId: start.sessionId,
+        admissionReference: adm2.admissionReference,
+        idempotencyKey: 'rev-rebind-deny',
+        expectedVersion: 1,
+        maximum: '100',
+        revision: 'Try switching admissions',
+      });
+      expect(rebindAttempt).toEqual({ status: 'denied', code: 'ADMISSION_NOT_FOUND_OR_DENIED' });
+      const acctCheck = h.service.accountStatus(alice.pk);
+      const sumHeld = acctCheck.admissions.reduce((acc, a) => acc + BigInt(a.heldAmount), 0n);
+      expect(BigInt(acctCheck.heldBalance)).toBe(sumHeld);
+
+      // 2. Trigger needs_top_up checkpoint, approve higher cap, then test Variant A state guards!
+      const needCap = await h.service.reviseSession(alice.pk, {
+        sessionId: start.sessionId,
+        admissionReference: adm1.admissionReference,
+        idempotencyKey: 'rev-g-needcap',
+        expectedVersion: 1,
+        maximum: '300',
+        revision: 'Needs cap increase',
+      });
+      if (needCap.status !== 'needs_top_up') throw new Error('expected needs_top_up');
+
+      const capUp = h.service.approveSessionCap(alice.pk, {
+        sessionId: start.sessionId,
+        admissionReference: adm1.admissionReference,
+        idempotencyKey: 'cap-g-up',
+        expectedApprovedCap: '200',
+        maximum: '500',
+        unit: 'sat',
+      });
+      if (capUp.status !== 'approved') throw new Error('expected approved');
+
+      const resumeCmd = (key: string) => ({
+        sessionId: start.sessionId,
+        checkpointId: needCap.checkpoint.reference,
+        expectedSessionVersion: 1,
+        expectedCheckpointVersion: 1 as const,
+        idempotencyKey: key,
+        approvePendingAction: true as const,
+        capApprovalReference: capUp.approvalReference,
+        pendingAction: {
+          reference: needCap.pendingActionReference,
+          fingerprint: needCap.pendingActionFingerprint,
+          kind: needCap.pendingActionKind,
+          maximum: needCap.actionMaximum,
+        },
+      });
+
+      // Reject Variant A when checkpoint state is 'bound', 'superseded', or 'failed'
+      for (const badCpState of ['bound', 'superseded', 'failed'] as const) {
+        h.store.db
+          .query(`UPDATE checkpoints SET state = ? WHERE checkpoint_id = ?`)
+          .run(badCpState, needCap.checkpoint.reference);
+        expect(await h.service.resumeSession(alice.pk, resumeCmd(`res-bad-cp-${badCpState}`))).toEqual({
+          status: 'denied',
+          code: 'RESUME_STALE_OR_CONFLICTING',
+        });
+      }
+      // Restore checkpoint state to needs_top_up and verify session state guards
+      h.store.db
+        .query(`UPDATE checkpoints SET state = 'needs_top_up' WHERE checkpoint_id = ?`)
+        .run(needCap.checkpoint.reference);
+      for (const badSesState of ['active', 'usage_unknown', 'billing_invariant_failed'] as const) {
+        h.store.db
+          .query(`UPDATE sessions SET state = ? WHERE session_id = ?`)
+          .run(badSesState, start.sessionId);
+        expect(
+          await h.service.resumeSession(alice.pk, resumeCmd(`res-bad-ses-${badSesState}`)),
+        ).toEqual({
+          status: 'denied',
+          code: 'RESUME_STALE_OR_CONFLICTING',
+        });
+      }
+
+      // 3. Simulate crash mid-resume_session (Variant A): session_action 'dispatching' with tool_name='resume_session',
+      // idempotency record 'pending', and checkpoint 'bound' -> restart DB -> recovers cleanly!
+      h.store.db
+        .query(`UPDATE sessions SET state = 'needs_top_up' WHERE session_id = ?`)
+        .run(start.sessionId);
+
+      // Prepare Variant A directly inside store (leaving action in 'dispatching' as if process died before worker finished!)
+      const crashResumeKey = 'res-crash-mid-dispatch';
+      const crashCmd = resumeCmd(crashResumeKey);
+      const { canonicalJson, sha256Hex: hashFn } = await import('./crypto-utils.ts');
+      const prep = h.store.prepareResumeAtomic({
+        ownerPubkey: alice.pk,
+        args: crashCmd,
+        requestHash: hashFn(canonicalJson(crashCmd)),
+        currentRuntimeVariant: h.worker.runtimeVariant,
+        profileId: h.worker.modelProfile.id,
+        priceCardId: h.worker.priceCard.id,
+        provider: h.worker.modelProfile.provider,
+        model: h.worker.modelProfile.model,
+      });
+      expect(prep.kind).toBe('ready_session_checkpoint');
+
+      // Crash and reopen SQLite!
+      h.restart();
+
+      // Checkpoint must no longer be stuck in 'bound'
+      const cpAfterCrash = h.store.db
+        .query(`SELECT state FROM checkpoints WHERE checkpoint_id = ?`)
+        .get(needCap.checkpoint.reference) as { state: string };
+      expect(cpAfterCrash.state).toBe('reconciliation_pending');
+
+      // Replaying exact resume_session returns the recovered RESUME_ACTION_RECONCILIATION without re-dispatching!
+      const callsBefore = h.worker.calls;
+      const replayedAfterCrash = await h.service.resumeSession(alice.pk, crashCmd);
+      expect(replayedAfterCrash).toEqual({
+        status: 'reconciliation_pending',
+        code: 'RESUME_ACTION_RECONCILIATION',
+        sessionId: start.sessionId,
+        checkpointId: needCap.checkpoint.reference,
+        pendingActionReference: needCap.pendingActionReference,
+      });
+      expect(h.worker.calls).toBe(callsBefore);
+    } finally {
+      await h.cleanup();
     }
   });
 });

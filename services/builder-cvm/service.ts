@@ -406,20 +406,69 @@ export class BuilderCvmService {
       };
     }
 
+    const invocationHash =
+      eventContext.canonicalInvocationHash ??
+      sha256Hex(canonicalJson({ method: 'tools/call', name: 'top_up', args }));
+
+    if (existingById) {
+      if (
+        existingById.pmi !== args.pmi ||
+        existingById.mode !== args.mode ||
+        BigInt(existingById.amount) !== amountSat
+      ) {
+        return {
+          status: 'denied',
+          code: 'TOP_UP_MISMATCH',
+          message: 'Top-up reconciliation arguments do not match the original pmi, mode, or amount.',
+        };
+      }
+      // Short-circuit terminal top-up states without re-entering requestTopUp or mutating balances.
+      if (existingById.state !== 'pending') {
+        const terminalResult: TopUpResult = {
+          topUpId: existingById.topUpId,
+          state: existingById.state,
+          ...(existingById.status ? { status: existingById.status } : {}),
+          amount: existingById.amount,
+          unit: 'sat',
+          ...(existingById.expiresAtMs
+            ? { expiresAt: new Date(existingById.expiresAtMs).toISOString() }
+            : {}),
+          ...(existingById.settlementReference
+            ? { settlementReference: existingById.settlementReference }
+            : {}),
+          paymentInteraction: existingById.mode,
+          ...(existingById.mode === 'explicit_gating'
+            ? { explicitGatingIdentity: invocationHash }
+            : {}),
+          ...(existingById.paymentRequest ? { paymentRequest: existingById.paymentRequest } : {}),
+        };
+        this.store.overwriteCompletedIdempotency(
+          verifiedPubkey,
+          'top_up',
+          args.idempotencyKey,
+          requestHash,
+          terminalResult,
+        );
+        return terminalResult;
+      }
+    }
+
+    const authoritativeAmountSat = existingById ? BigInt(existingById.amount) : amountSat;
+    const authoritativeAmountStr = authoritativeAmountSat.toString();
     const topUpId = existingById?.topUpId ?? `tu:${crypto.randomUUID()}`;
     const outcome =
       existingById && existingById.state === 'pending' && adapter.checkTopUp
         ? await adapter.checkTopUp({
             ownerPubkey: verifiedPubkey,
             topUpId,
-            amountSat,
+            amountSat: authoritativeAmountSat,
           })
         : await adapter.requestTopUp({
             ownerPubkey: verifiedPubkey,
             topUpId,
             pmi: args.pmi,
             mode: args.mode,
-            amountSat,
+            amountSat: authoritativeAmountSat,
             directPaymentPayload: parsedTags.tags.directPayment?.payload,
           });
 
@@ -439,15 +488,12 @@ export class BuilderCvmService {
       };
     }
 
-    const invocationHash =
-      eventContext.canonicalInvocationHash ??
-      sha256Hex(canonicalJson({ method: 'tools/call', name: 'top_up', args }));
     const wireResult: TopUpResult = {
       topUpId,
       state: outcome.state,
       ...(outcome.status ? { status: outcome.status } : {}),
       rail: outcome.rail,
-      amount: amountStr,
+      amount: authoritativeAmountStr,
       unit: 'sat',
       ...(outcome.safeDisplayReference ? { safeDisplayReference: outcome.safeDisplayReference } : {}),
       ...(outcome.expiresAtMs ? { expiresAt: new Date(outcome.expiresAtMs).toISOString() } : {}),
@@ -464,7 +510,7 @@ export class BuilderCvmService {
       topUpId,
       pmi: args.pmi,
       mode: args.mode,
-      amountSat,
+      amountSat: authoritativeAmountSat,
       state: outcome.state,
       status: outcome.status,
       paymentRequest: outcome.paymentRequest,
@@ -474,6 +520,13 @@ export class BuilderCvmService {
       wireResponse: wireResult,
     });
 
+    if (recorded.mismatched) {
+      return {
+        status: 'denied',
+        code: 'TOP_UP_MISMATCH',
+        message: 'Top-up state or parameters conflict with persisted invoice record.',
+      };
+    }
     if (recorded.tokenAlreadySpent) {
       return {
         status: 'denied',
@@ -1347,14 +1400,15 @@ export class BuilderCvmService {
     const relayResults = this.publicationRelays
       ? await this.publicationRelays.publish(event)
       : [];
-    const serverCount = event.tags.filter((t) => t[0] === 'server' && t[1]).length;
+    // Honest evidence reporting: zero Blossom server receipts until a dedicated Blossom
+    // verification port independently confirms the immutable `x` hash on those origins.
     const updated = this.store.recordPublicationSubmissionAtomic({
       ownerPubkey: verifiedPubkey,
       intentId: intent.intentId,
       signedEvent: args.event,
       ownerEventId: event.id,
       relayResults,
-      safeServerEvidenceCount: serverCount,
+      safeServerEvidenceCount: 0,
     });
 
     return {

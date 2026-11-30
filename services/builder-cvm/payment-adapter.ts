@@ -237,6 +237,14 @@ export class TestLightningPaymentAdapter implements BuilderPaymentAdapter {
         failureMessage: 'Lightning invoice not found.',
       };
     }
+    if (entry.amountSat !== input.amountSat) {
+      return {
+        state: 'failed',
+        rail: 'lightning_test',
+        failureCode: 'TOP_UP_AMOUNT_MISMATCH',
+        failureMessage: 'Requested top-up amount does not match the issued Lightning invoice.',
+      };
+    }
     if (entry.paid) {
       return {
         state: 'settled',
@@ -348,6 +356,7 @@ export interface ProductionLightningBackend {
   }): Promise<{ paymentRequest: string; expiresAtMs: number }>;
   checkInvoice(input: {
     topUpId: string;
+    expectedAmountSat: bigint;
   }): Promise<{ state: 'pending' | 'settled' | 'expired' | 'failed'; settlementReference?: string }>;
 }
 
@@ -398,7 +407,10 @@ export class LightningBolt11PaymentAdapter implements BuilderPaymentAdapter {
         failureMessage: 'Live Lightning BOLT11 backend is not configured on this operator instance.',
       };
     }
-    const checked = await this.backend.checkInvoice({ topUpId: input.topUpId });
+    const checked = await this.backend.checkInvoice({
+      topUpId: input.topUpId,
+      expectedAmountSat: input.amountSat,
+    });
     return {
       state: checked.state,
       rail: 'lightning_bolt11',
