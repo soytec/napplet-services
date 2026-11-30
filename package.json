@@ -21,7 +21,7 @@
     "relay:build": "bun scripts/relay.ts build",
     "blossom:build": "bun scripts/blossom.ts build",
     "grasp:build": "bun scripts/grasp-build.ts",
-    "test": "bun test packages apps/studio services/catalog-api services/builder-cvm scripts",
+    "test": "bun test packages apps/studio services/catalog-api services/builder-cvm scripts tests/scripts",
     "test:studio": "bun test apps/studio",
     "test:catalog": "bun test packages/backend packages/community packages/moderation services/catalog-api",
     "test:blossom": "bun test tests/services/blossom.test.ts tests/services/blossom-process.test.ts tests/services/blossom-timeouts.test.ts",

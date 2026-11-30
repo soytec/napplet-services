@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { renderCaddyfile } from './deploy-caddy';
 
 const root = resolve(import.meta.dir, '..');
 
@@ -96,8 +97,18 @@ test('infra/Caddyfile enables safe smart-HTTP CORS on GRASP while keeping /metri
   assertGraspCorsBlock(graspBlock, 'infra/Caddyfile');
 });
 
-test('scripts/deploy-remote.sh enables identical safe smart-HTTP CORS on $git_domain while keeping /metrics blocked', () => {
+test('scripts/deploy-caddy.ts (invoked by deploy-remote.sh) enables identical safe smart-HTTP CORS on GRASP while keeping /metrics blocked', () => {
   const deployScript = readFileSync(resolve(root, 'scripts/deploy-remote.sh'), 'utf8');
-  const graspBlock = extractBlock(deployScript, /\$git_domain\s*\{/);
-  assertGraspCorsBlock(graspBlock, 'scripts/deploy-remote.sh');
+  expect(deployScript).toContain('scripts/deploy-caddy.ts');
+
+  for (const mode of ['dedicated', 'shared'] as const) {
+    const rendered = renderCaddyfile({
+      mode,
+      site: 'napplet.soy',
+      blossom: 'blossom.napplet.soy',
+      grasp: 'git.napplet.soy',
+    });
+    const graspBlock = extractBlock(rendered, /git\.napplet\.soy\s*\{/);
+    assertGraspCorsBlock(graspBlock, `deploy-caddy.ts (${mode})`);
+  }
 });

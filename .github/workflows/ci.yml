@@ -76,7 +76,7 @@ jobs:
       - name: Run Blossom service tests
         run: bun run test:blossom
       - name: Run Caddy routing, GRASP CORS, and deployment script tests
-        run: bun test scripts
+        run: bun test scripts tests/scripts
       - name: Run Builder CVM tests under Bun 1.3.8 (when defined)
         run: |
           if bun -e 'const pkg = await Bun.file("package.json").json(); process.exit(pkg.scripts?.["test:builder-cvm"] ? 0 : 1)'; then
