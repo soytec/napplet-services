@@ -15,10 +15,10 @@
     "soyliBinaryBun": "1.4.3"
   },
   "packages": {
-    "soytecProtocol": "0.35.0",
-    "soytecRuntime": "0.35.0",
-    "soytecCreator": "0.35.0",
-    "soytecServiceContracts": "0.1.0"
+    "soytecProtocol": "0.36.0",
+    "soytecRuntime": "0.36.0",
+    "soytecCreator": "0.36.0",
+    "soytecServiceContracts": "0.1.1"
   },
   "contracts": {
     "serviceContracts": "1",
@@ -30,7 +30,7 @@
   "components": {
     "web": {
       "repository": "soytec/napplet-soy",
-      "release": "pending-phase-3-cutover",
+      "release": "0.1.0",
       "port": 3000
     },
     "studio": {
@@ -65,7 +65,7 @@
     },
     "soyli": {
       "repository": "soytec/soyli",
-      "version": "0.35.0",
+      "version": "0.36.0",
       "bridgeRelease": "soyli-v0.36.0"
     },
     "relay": {

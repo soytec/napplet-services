@@ -257,7 +257,7 @@ export async function verifyContracts(options: { skipBuild?: boolean } = {}) {
     await writeFile(
       smokeScript,
       [
-        "import { CATALOG_SSR_CONTRACT_VERSION, CONTRACT_VERSION_HEADER, assertCompatibleContractVersion } from '@soytec/service-contracts/version';",
+        "import { SERVICE_CONTRACTS_VERSION, CATALOG_SSR_CONTRACT_VERSION, CONTRACT_VERSION_HEADER, assertCompatibleContractVersion } from '@soytec/service-contracts/version';",
         "import { OG_VERSION, publicDetailPath } from '@soytec/service-contracts/public-model';",
         "import { createCatalogReadClient } from '@soytec/service-contracts/ssr';",
         "import { parseSseChunk, hostedStudioClient } from '@soytec/service-contracts/studio/hosted-client';",
@@ -279,7 +279,8 @@ export async function verifyContracts(options: { skipBuild?: boolean } = {}) {
         "if ((extracted as { status?: string }).status !== 'ok') throw new Error('extractBuilderToolResult failed');",
         "fundedAdmissionInputSchema.parse({ idempotencyKey: 'k1', requestedCap: '1000', unit: 'sat' });",
         "if (CONTRACT_VERSION_HEADER !== 'X-Soytec-Contract-Version') throw new Error('Unexpected header');",
-        "assertCompatibleContractVersion({ service: 'catalog-api', contractVersion: 1, minSupportedVersion: 1, packageVersion: '0.1.0', capabilities: [] }, 1);",
+        `if (SERVICE_CONTRACTS_VERSION !== ${JSON.stringify(manifest.version)}) throw new Error('Unexpected SERVICE_CONTRACTS_VERSION');`,
+        "assertCompatibleContractVersion({ service: 'catalog-api', contractVersion: 1, minSupportedVersion: 1, packageVersion: SERVICE_CONTRACTS_VERSION, capabilities: [] }, 1);",
         "if (OG_VERSION !== '4') throw new Error('Unexpected OG_VERSION');",
         "if (publicDetailPath({ naddr: null, revisionId: 'a'.repeat(64) }) !== '/r/' + 'a'.repeat(64)) throw new Error('publicDetailPath failed');",
         'const client = createCatalogReadClient({ baseUrl: "http://127.0.0.1:19350" });',
