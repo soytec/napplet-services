@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /** Package version matching `@soytec/service-contracts`. */
-export const SERVICE_CONTRACTS_VERSION = '0.1.0' as const;
+export const SERVICE_CONTRACTS_VERSION = '0.1.1' as const;
 
 /** Major contract version for the private loopback Catalog SSR read API (`/internal/ssr/*`). */
 export const CATALOG_SSR_CONTRACT_VERSION = 1 as const;
