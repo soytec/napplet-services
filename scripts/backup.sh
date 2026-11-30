@@ -249,6 +249,7 @@ file_size_bytes() {
 sqlite_snapshot() {
   local src=$1
   local dst=$2
+  local open_mode=${3:-ro}
   mkdir -p "$(dirname "$dst")"
   rm -f "$dst"
   if [[ "$ACTIVE_ENGINE" == "sqlite3" && "$dst" != *\"* && "$dst" != *\\* && "$dst" != *$'\n'* ]]; then
@@ -260,15 +261,15 @@ sqlite_snapshot() {
     [[ -n "$BUN_BIN" ]] || die "bun is required for SQLite VACUUM INTO snapshot of $src"
     "$BUN_BIN" -e '
       import { Database } from "bun:sqlite";
-      const [src, dst] = process.argv.slice(1);
-      const db = new Database(src, { readonly: true });
+      const [src, dst, mode] = process.argv.slice(1);
+      const db = mode === "rw" ? new Database(src) : new Database(src, { readonly: true });
       try {
         db.exec("PRAGMA busy_timeout = 10000;");
         db.prepare("VACUUM INTO ?").run(dst);
       } finally {
         db.close();
       }
-    ' "$src" "$dst"
+    ' "$src" "$dst" "$open_mode"
   fi
   chmod 600 "$dst"
 }
@@ -786,17 +787,30 @@ for name in seen:
       --release "$release_name"
   fi
 
-  # Normalize any live WAL SQLite DBs in the snapshot via hot snapshot (essential for --no-quiesce
-  # or any DB that still had a WAL sidecar) and verify integrity of every .sqlite DB before packing.
-  local snap_db rel_db live_db
+  # Normalize any WAL SQLite DBs in the snapshot without skewing quiesced state or deadlocking
+  # on live exclusive process-ownership lockfiles (index/writer.sqlite, blossom/process.sqlite).
+  local snap_db rel_db live_db base_db
   while IFS= read -r snap_db; do
     [[ -n "$snap_db" ]] || continue
     rel_db="${snap_db#"$work/snapshot/state/"}"
-    live_db="$STATE_DIR/$rel_db"
-    if [[ "$NO_QUIESCE" -eq 1 || -f "${snap_db}-wal" || -f "${snap_db}-shm" ]]; then
+    base_db=$(basename "$snap_db")
+    if [[ "$base_db" == "writer.sqlite" || "$base_db" == "process.sqlite" ]]; then
+      # Ephemeral process-ownership lockfiles hold BEGIN EXCLUSIVE while live; never re-read
+      # them live and drop any transient WAL/SHM sidecars in the snapshot.
+      rm -f "${snap_db}-wal" "${snap_db}-shm"
+      continue
+    fi
+    if [[ "$NO_QUIESCE" -eq 1 ]]; then
+      live_db="$STATE_DIR/$rel_db"
       if [[ -f "$live_db" ]]; then
         sqlite_snapshot "$live_db" "$snap_db"
       fi
+      rm -f "${snap_db}-wal" "${snap_db}-shm"
+    elif [[ -f "${snap_db}-wal" || -f "${snap_db}-shm" ]]; then
+      # Quiesced snapshot already captured a point-in-time copy; normalize the snapshot copy
+      # in place without ever re-reading the restarted live database.
+      sqlite_snapshot "$snap_db" "${snap_db}.clean" rw
+      mv -f "${snap_db}.clean" "$snap_db"
       rm -f "${snap_db}-wal" "${snap_db}-shm"
     fi
     sqlite_integrity_check "$snap_db"

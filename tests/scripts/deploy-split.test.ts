@@ -1511,6 +1511,16 @@ if (args[0] === '--version') {
         originalConfig.soyli,
       );
       expect(lstatSync(studioConfigPath).mode & 0o777).toBe(0o640);
+
+      // 4. Verify initial-cutover error handler restores prior legacy $DEPLOY_ROOT/current BEFORE restoring studio.json
+      const deploySh = readFileSync(join(REPO_ROOT, 'scripts/deploy-remote.sh'), 'utf8');
+      expect(deploySh).toContain('PREVIOUS_LEGACY_CURRENT=');
+      const restoreLegacyIdx = deploySh.indexOf(
+        'atomic_symlink "$PREVIOUS_LEGACY_CURRENT" "$DEPLOY_ROOT/current"',
+      );
+      const restoreStudioIdx = deploySh.indexOf('--restore-studio-config "$STUDIO_CONFIG"');
+      expect(restoreLegacyIdx).toBeGreaterThan(-1);
+      expect(restoreStudioIdx).toBeGreaterThan(restoreLegacyIdx);
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
@@ -1699,6 +1709,46 @@ exit 0
       expect(pm2CallsA).toContain('CAT_ART=/opt/custom/artifacts');
       expect(pm2CallsA).toContain('IDX_BLOSSOM=http://127.0.0.1:19348');
       expect(readFileSync(unitFile, 'utf8')).toContain(`WorkingDirectory=${realpathSync(rel1)}`);
+
+      // Case A2: Rolling back to a dynamic-backends-enabled target when shared/runtime.env has
+      // SPACE_DYNAMIC_ENABLED=0 (from a failed non-dynamic deploy) MUST keep dynamic backends enabled in shared/cvm.env!
+      writeFileSync(
+        join(deployRoot, 'shared/runtime.env'),
+        [
+          'SPACE_DOMAIN=napplet.soy',
+          'SPACE_CVM_RELAYS=ws://127.0.0.1:19351',
+          'SPACE_DYNAMIC_ENABLED=0',
+        ].join('\n') + '\n',
+      );
+      const rbDynOverride = await runCmd(
+        [
+          'bash',
+          'scripts/rollback.sh',
+          '--root',
+          deployRoot,
+          '--state-dir',
+          stateDir,
+          '--component',
+          'services',
+          '--to',
+          'rel-1',
+          '--cvm-service-file',
+          unitFile,
+          '--skip-smoke',
+        ],
+        {
+          env: {
+            PATH: `${fakeBin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+            NAPPLET_SKIP_SYSTEMCTL: '1',
+          },
+        },
+      );
+      expect(rbDynOverride.code, rbDynOverride.stderr).toBe(0);
+      const restoredCvmEnv = readFileSync(cvmEnvPath, 'utf8');
+      expect(restoredCvmEnv).toContain('SPACE_DYNAMIC_ENABLED="1"');
+      expect(restoredCvmEnv).toContain(
+        `SPACE_DYNAMIC_BUNDLE_DIR="${realpathSync(rel1)}/bin/backend-workers"`,
+      );
 
       // Case B: PM2-only CVM (no dynamic-backends-enabled, no systemd unit, SPACE_DYNAMIC_ENABLED=0) -> MUST start PM2 napplet-cvm with TURN & moderation env
       writeFileSync(pm2Log, '');
@@ -1987,6 +2037,17 @@ exit 0
       createWalDb(join(stateDir, 'cvm/boards.sqlite.dynamic.sqlite'), 'dyn', 'dynamic-handler-1');
       writeFileSync(join(stateDir, 'cvm/identity'), 'cvm-identity-key-fixture');
       writeFileSync(join(stateDir, 'cvm/turn-secret'), 'f'.repeat(64));
+
+      // Hold active BEGIN EXCLUSIVE write locks on ephemeral process-ownership lockfiles
+      // (mirroring live index-worker.ts and blossom/store.ts) to prove backup.sh never deadlocks!
+      for (const lockRel of ['index/writer.sqlite', 'blossom/process.sqlite']) {
+        const lockPath = join(stateDir, lockRel);
+        mkdirSync(resolve(lockPath, '..'), { recursive: true });
+        const lockDb = new Database(lockPath, { create: true });
+        lockDb.exec('PRAGMA journal_mode=WAL; CREATE TABLE lock_state (id INTEGER PRIMARY KEY);');
+        lockDb.exec('BEGIN EXCLUSIVE;');
+        liveDbs.push(lockDb);
+      }
 
       // Studio DBs + vault.key secret (vault.key MUST NOT be copied into archive!)
       createWalDb(join(studioDir, 'requests.sqlite'), 'requests', 'req-1');

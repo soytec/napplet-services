@@ -778,6 +778,7 @@ fi
 
 PREVIOUS_SERVICES=$("$BUN_BIN" "$ACTIVE_SERVICES_DIR/scripts/deploy-state.ts" previous "$DEPLOY_ROOT/releases/services/current")
 PREVIOUS_WEB=$("$BUN_BIN" "$ACTIVE_SERVICES_DIR/scripts/deploy-state.ts" previous "$DEPLOY_ROOT/releases/web/current")
+PREVIOUS_LEGACY_CURRENT=$("$BUN_BIN" "$ACTIVE_SERVICES_DIR/scripts/deploy-state.ts" previous "$DEPLOY_ROOT/current")
 
 # Resolve Hosted Studio data dir for pre-cutover backups.
 if [[ -z "$STUDIO_DIR" ]]; then
@@ -1017,7 +1018,10 @@ on_deploy_error() {
         --skip-smoke \
         --bun-bin "$BUN_BIN" || true
     else
-      printf 'Deployment failed on initial install; restoring host Caddy and Studio configuration if modified.\n' >&2
+      printf 'Deployment failed on initial install; restoring prior current symlink, Studio, and host Caddy configuration if modified.\n' >&2
+      if [[ "$DEPLOY_SERVICES" -eq 1 && -n "${PREVIOUS_LEGACY_CURRENT:-}" && "$PREVIOUS_LEGACY_CURRENT" != "$SERVICES_RELEASE" && -d "$PREVIOUS_LEGACY_CURRENT" ]]; then
+        atomic_symlink "$PREVIOUS_LEGACY_CURRENT" "$DEPLOY_ROOT/current" || true
+      fi
       if [[ "$STUDIO_CONFIG_MODIFIED" -eq 1 && -f "$DEPLOY_ROOT/shared/studio.json.previous" ]]; then
         "$BUN_BIN" "$ACTIVE_SERVICES_DIR/scripts/build-studio-soyli.ts" \
           --restore-studio-config "$STUDIO_CONFIG" \

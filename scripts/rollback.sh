@@ -761,8 +761,15 @@ if [[ -n "$SERVICES_TARGET" ]]; then
       fi
     done
     if [[ -n "$backend_svc_script" ]]; then
-      NAPPLET_CVM_SERVICE_FILE="$CVM_SERVICE_FILE" \
-        bash "$backend_svc_script" "$SERVICES_TARGET" "$svc_bun" "$DEPLOY_ROOT" "$STATE_DIR" "$SERVICE_USER"
+      if [[ -f "$SERVICES_TARGET/dynamic-backends-enabled" ]]; then
+        # Target release explicitly enabled dynamic backends; override any SPACE_DYNAMIC_ENABLED=0
+        # persisted in shared/runtime.env by a failed non-dynamic deploy.
+        SPACE_DYNAMIC_ENABLED=1 NAPPLET_CVM_SERVICE_FILE="$CVM_SERVICE_FILE" \
+          bash "$backend_svc_script" "$SERVICES_TARGET" "$svc_bun" "$DEPLOY_ROOT" "$STATE_DIR" "$SERVICE_USER"
+      else
+        NAPPLET_CVM_SERVICE_FILE="$CVM_SERVICE_FILE" \
+          bash "$backend_svc_script" "$SERVICES_TARGET" "$svc_bun" "$DEPLOY_ROOT" "$STATE_DIR" "$SERVICE_USER"
+      fi
     else
       if [[ -f "$DEPLOY_ROOT/shared/cvm.env.previous" ]]; then
         cp "$DEPLOY_ROOT/shared/cvm.env.previous" "$DEPLOY_ROOT/shared/cvm.env.rollback.$$"
