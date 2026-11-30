@@ -11,3 +11,6 @@ test-results/
 # Local planning is private until explicitly published.
 /AGENDA.md
 output/
+
+__pycache__/
+*.pyc

@@ -29,6 +29,8 @@ module.exports = {
         SPACE_CVM_KEY_PATH:
           process.env.SPACE_CVM_KEY_PATH || path.join(root, '.local/contextvm/identity'),
         SPACE_CVM_ANNOUNCE: process.env.SPACE_CVM_ANNOUNCE || '0',
+        SPACE_MODERATION_FILE: process.env.SPACE_MODERATION_FILE || '',
+        SPACE_DYNAMIC_ENABLED: process.env.SPACE_DYNAMIC_ENABLED || '0',
       },
     },
   ],

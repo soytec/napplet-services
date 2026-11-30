@@ -41,7 +41,13 @@ SOYLI_RELEASE_BASE_URL="https://github.com/soytec/soyli/releases/download"
 EDGE_URL=""
 ALLOW_UNCONFIGURED_CVM=0
 SKIP_BACKUP=0
+PRINT_RESOLVED_CONFIG=0
+STUDIO_SOYLI_SOURCE=""
+STUDIO_SOYLI_VERSION=""
 SERVICE_USER="${NAPPLET_SERVICE_USER:-napplet}"
+STUDIO_CONFIG="${NAPPLET_STUDIO_CONFIG:-/etc/napplet-space/studio.json}"
+CADDY_FRAGMENT="${NAPPLET_CADDY_FRAGMENT:-/etc/napplet-space/Caddyfile}"
+CVM_SERVICE_FILE="${NAPPLET_CVM_SERVICE_FILE:-/etc/systemd/system/napplet-cvm.service}"
 
 usage() {
   cat <<'EOF'
@@ -77,6 +83,9 @@ Options:
   --sync-cli-downloads <version>  Sync & verify soytec/soyli release tarballs via SHA256SUMS
   --cli-download-dir <dir>        CLI download mirror dir (default: <root>/downloads/cli)
   --soyli-release-base-url <url>  Base URL for soytec/soyli releases (default: GitHub Releases)
+  --studio-soyli-source <dir>     Optional local soytec/soyli checkout for Hosted Studio bundle
+  --studio-soyli-version <ver>    Pin Hosted Studio soyLI bundle version (default: deploy/manifest.json)
+  --print-resolved-config         Print non-secret resolved config/guards as JSON and exit (read-only)
   -h, --help                      Show this help
 EOF
 }
@@ -115,6 +124,9 @@ while [[ $# -gt 0 ]]; do
     --sync-cli-downloads) SYNC_CLI_VERSION="${2:?--sync-cli-downloads requires a semver version}"; shift 2 ;;
     --cli-download-dir) CLI_DOWNLOAD_DIR="${2:?--cli-download-dir requires a path}"; shift 2 ;;
     --soyli-release-base-url) SOYLI_RELEASE_BASE_URL="${2:?--soyli-release-base-url requires a URL}"; shift 2 ;;
+    --studio-soyli-source) STUDIO_SOYLI_SOURCE="${2:?--studio-soyli-source requires a directory}"; shift 2 ;;
+    --studio-soyli-version) STUDIO_SOYLI_VERSION="${2:?--studio-soyli-version requires a version}"; shift 2 ;;
+    --print-resolved-config) PRINT_RESOLVED_CONFIG=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "Unknown argument: $1" ;;
   esac
@@ -252,11 +264,239 @@ if [[ -z "$BLOSSOM_DOMAIN" ]]; then BLOSSOM_DOMAIN="blossom.$DOMAIN"; fi
 if [[ -z "$GRASP_DOMAIN" ]]; then GRASP_DOMAIN="git.$DOMAIN"; fi
 [[ "$BLOSSOM_DOMAIN" =~ ^[a-z0-9][a-z0-9.-]+\.[a-z]{2,63}$ && "$BLOSSOM_DOMAIN" != "$DOMAIN" ]] || die "Invalid --blossom-domain: $BLOSSOM_DOMAIN"
 [[ "$GRASP_DOMAIN" =~ ^[a-z0-9][a-z0-9.-]+\.[a-z]{2,63}$ && "$GRASP_DOMAIN" != "$DOMAIN" && "$GRASP_DOMAIN" != "$BLOSSOM_DOMAIN" ]] || die "Invalid --grasp-domain: $GRASP_DOMAIN"
+if [[ -n "$ADMIN_PUBKEY" ]]; then
+  [[ "$ADMIN_PUBKEY" =~ ^[a-f0-9]{64}$ ]] || die "Invalid --admin-pubkey (expected 64 lowercase hex chars)."
+fi
+
+# Load operator runtime configuration from shared/server.env (outside uploaded archives).
+if [[ -f "$DEPLOY_ROOT/shared/server.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$DEPLOY_ROOT/shared/server.env"
+  set +a
+fi
+
+# Preserve persisted CVM/TURN/dynamic settings from shared/cvm.env when not already set in server.env.
+if [[ -f "$DEPLOY_ROOT/shared/cvm.env" && ! -L "$DEPLOY_ROOT/shared/cvm.env" ]]; then
+  cvm_env_exports=$(python3 - "$DEPLOY_ROOT/shared/cvm.env" <<'PY'
+import os, shlex, sys
+allowed = {
+    'SPACE_CVM_KEY_PATH',
+    'SPACE_CVM_DATA_PATH',
+    'SPACE_CVM_RELAYS',
+    'SPACE_CVM_PUBLIC_RELAYS',
+    'SPACE_CVM_ANNOUNCE',
+    'SPACE_CVM_MAX_PEERS',
+    'SPACE_TURN_URLS',
+    'SPACE_TURN_SECRET_PATH',
+    'SPACE_TURN_RELAY_ONLY',
+    'SPACE_DYNAMIC_ENABLED',
+    'SPACE_DYNAMIC_CREATORS',
+    'SPACE_DYNAMIC_SOURCE_ORIGINS',
+    'SPACE_MODERATION_FILE',
+}
+with open(sys.argv[1], 'r', encoding='utf-8') as f:
+    for raw in f:
+        line = raw.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        key, val = line.split('=', 1)
+        key = key.strip()
+        if key not in allowed:
+            continue
+        if os.environ.get(key):
+            continue
+        val = val.strip()
+        try:
+            parts = shlex.split(val)
+            parsed = parts[0] if len(parts) == 1 else val.strip(chr(34) + chr(39))
+        except ValueError:
+            parsed = val.strip(chr(34) + chr(39))
+        if parsed != '':
+            print(f'export {key}={shlex.quote(parsed)}')
+PY
+  )
+  if [[ -n "$cvm_env_exports" ]]; then
+    eval "$cvm_env_exports"
+  fi
+fi
+
+# Blocker #4: Automatically fall back to persisted shared/admin-pubkeys when --admin-pubkey is omitted.
+if [[ -n "$ADMIN_PUBKEY" ]]; then
+  export SPACE_ADMIN_PUBKEYS="${SPACE_ADMIN_PUBKEYS:-$ADMIN_PUBKEY}"
+elif [[ -z "${SPACE_ADMIN_PUBKEYS:-}" && -f "$DEPLOY_ROOT/shared/admin-pubkeys" && ! -L "$DEPLOY_ROOT/shared/admin-pubkeys" ]]; then
+  SPACE_ADMIN_PUBKEYS=$(tr -d '\r\n' < "$DEPLOY_ROOT/shared/admin-pubkeys")
+  export SPACE_ADMIN_PUBKEYS
+fi
+
+# HIGH #5: Never silently drop an existing dedicated relay.<domain> vhost (e.g. wss://relay.napplet.soy).
+# Auto-inherit SPACE_RELAY_DOMAIN from shared/runtime.env or existing Caddyfile when --relay-domain is omitted.
+RELAY_DOMAIN_SOURCE="cli"
+if [[ -z "$RELAY_DOMAIN" ]]; then
+  RELAY_DOMAIN_SOURCE="none"
+  if [[ -f "$DEPLOY_ROOT/shared/runtime.env" && ! -L "$DEPLOY_ROOT/shared/runtime.env" ]]; then
+    persisted_relay=$(python3 - "$DEPLOY_ROOT/shared/runtime.env" <<'PY'
+import shlex, sys
+with open(sys.argv[1], 'r', encoding='utf-8') as f:
+    for raw in f:
+        line = raw.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        key, val = line.split('=', 1)
+        if key.strip() != 'SPACE_RELAY_DOMAIN':
+            continue
+        val = val.strip()
+        try:
+            parts = shlex.split(val)
+            parsed = parts[0] if len(parts) == 1 else val.strip(chr(34) + chr(39))
+        except ValueError:
+            parsed = val.strip(chr(34) + chr(39))
+        if parsed:
+            print(parsed)
+        break
+PY
+    )
+    if [[ -n "$persisted_relay" ]]; then
+      RELAY_DOMAIN="$persisted_relay"
+      RELAY_DOMAIN_SOURCE="runtime.env"
+      printf 'Inherited --relay-domain %s from %s/shared/runtime.env.\n' "$RELAY_DOMAIN" "$DEPLOY_ROOT" >&2
+    fi
+  fi
+  if [[ -z "$RELAY_DOMAIN" && -f "$CADDY_FRAGMENT" && ! -L "$CADDY_FRAGMENT" ]]; then
+    detected_relay=$(python3 - "$CADDY_FRAGMENT" "$DOMAIN" "$BLOSSOM_DOMAIN" "$GRASP_DOMAIN" "$RELAY_PORT" <<'PY'
+import re, sys
+
+caddy_path, domain, blossom, grasp, relay_port = sys.argv[1:6]
+known = {domain, domain if domain.startswith('www.') else 'www.' + domain, blossom, grasp}
+expected_relay = 'relay.' + domain
+host_re = re.compile(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$')
+proxy_re = re.compile(r'reverse_proxy\s+127\.0\.0\.1:' + re.escape(relay_port) + r'\b')
+
+with open(caddy_path, 'r', encoding='utf-8') as f:
+    lines = f.read().splitlines()
+
+depth = 0
+current_host = None
+current_body = []
+blocks = []
+for raw in lines:
+    line = re.sub(r'#.*$', '', raw).strip()
+    if not line:
+        continue
+    if depth == 0:
+        m = re.match(r'^([a-z0-9.-]+)\s*\{$', line)
+        if m:
+            current_host = m.group(1)
+            current_body = []
+            depth = 1
+            continue
+        if '{' in line:
+            depth += line.count('{') - line.count('}')
+        continue
+    depth += line.count('{') - line.count('}')
+    if depth <= 0:
+        if current_host:
+            blocks.append((current_host, '\n'.join(current_body)))
+        current_host = None
+        current_body = []
+        depth = 0
+    elif current_host:
+        current_body.append(line)
+
+candidates = []
+for host, body in blocks:
+    if host in known or not host_re.match(host):
+        continue
+    if host == expected_relay or proxy_re.search(body):
+        candidates.append(host)
+
+if len(candidates) > 1:
+    sys.stderr.write(
+        'Multiple dedicated relay domains detected in existing Caddyfile ('
+        + ', '.join(candidates)
+        + '). Pass --relay-domain explicitly.\n'
+    )
+    sys.exit(2)
+if len(candidates) == 1:
+    print(candidates[0])
+PY
+    ) || die "Failed inspecting existing Caddyfile ($CADDY_FRAGMENT) for dedicated relay domain."
+    if [[ -n "$detected_relay" ]]; then
+      RELAY_DOMAIN="$detected_relay"
+      RELAY_DOMAIN_SOURCE="caddyfile"
+      printf 'Auto-inherited --relay-domain %s from existing %s so wss://%s is not dropped.\n' "$RELAY_DOMAIN" "$CADDY_FRAGMENT" "$RELAY_DOMAIN" >&2
+    fi
+  fi
+fi
+
 if [[ -n "$RELAY_DOMAIN" ]]; then
   [[ "$RELAY_DOMAIN" =~ ^[a-z0-9][a-z0-9.-]+\.[a-z]{2,63}$ && "$RELAY_DOMAIN" != "$DOMAIN" && "$RELAY_DOMAIN" != "www.$DOMAIN" && "$RELAY_DOMAIN" != "$BLOSSOM_DOMAIN" && "$RELAY_DOMAIN" != "$GRASP_DOMAIN" ]] || die "Invalid --relay-domain: $RELAY_DOMAIN"
 fi
-if [[ -n "$ADMIN_PUBKEY" ]]; then
-  [[ "$ADMIN_PUBKEY" =~ ^[a-f0-9]{64}$ ]] || die "Invalid --admin-pubkey (expected 64 lowercase hex chars)."
+
+# Determine whether CVM runs under systemd (napplet-cvm.service + dynamic backends/cvm.env) vs PM2.
+CVM_USE_SYSTEMD=0
+if [[ "${SPACE_DYNAMIC_ENABLED:-0}" == "1" ]]; then
+  CVM_USE_SYSTEMD=1
+elif [[ -f "$CVM_SERVICE_FILE" ]]; then
+  CVM_USE_SYSTEMD=1
+elif command -v systemctl >/dev/null 2>&1 && { systemctl is-enabled --quiet napplet-cvm.service 2>/dev/null || systemctl is-active --quiet napplet-cvm.service 2>/dev/null; }; then
+  CVM_USE_SYSTEMD=1
+elif [[ -f "$DEPLOY_ROOT/shared/cvm.env" ]]; then
+  CVM_USE_SYSTEMD=1
+fi
+
+export SPACE_SITE_ORIGIN="https://$DOMAIN"
+export SPACE_BLOSSOM_ORIGIN="https://$BLOSSOM_DOMAIN"
+export SPACE_CLI_DOWNLOAD_DIR="$CLI_DOWNLOAD_DIR"
+export SPACE_MODERATION_FILE="${SPACE_MODERATION_FILE:-$STATE_DIR/moderation/policy.json}"
+export SPACE_INDEX_DIR="${SPACE_INDEX_DIR:-$STATE_DIR/index}"
+export SPACE_COMMUNITY_DIR="${SPACE_COMMUNITY_DIR:-$STATE_DIR/community}"
+export SPACE_CATALOG_HOST="127.0.0.1"
+export SPACE_CATALOG_PORT="$CATALOG_PORT"
+export SPACE_CATALOG_URL="http://127.0.0.1:$CATALOG_PORT"
+export SPACE_PUBLICDEV=0
+export SPACE_PUBLICDEV_DIR=""
+export SPACE_INDEX_LOCAL_BLOSSOM="${SPACE_INDEX_LOCAL_BLOSSOM:-}"
+export SPACE_DYNAMIC_ENABLED="${SPACE_DYNAMIC_ENABLED:-0}"
+export SPACE_DYNAMIC_CREATORS="${SPACE_DYNAMIC_CREATORS:-}"
+export SPACE_DYNAMIC_SOURCE_ORIGINS="${SPACE_DYNAMIC_SOURCE_ORIGINS:-}"
+export SPACE_ARTIFACT_DIR="${SPACE_ARTIFACT_DIR:-}"
+export SPACE_CVM_MAX_PEERS="${SPACE_CVM_MAX_PEERS:-8}"
+export SPACE_TURN_URLS="${SPACE_TURN_URLS:-}"
+export SPACE_TURN_SECRET_PATH="${SPACE_TURN_SECRET_PATH:-}"
+export SPACE_TURN_RELAY_ONLY="${SPACE_TURN_RELAY_ONLY:-0}"
+
+if [[ "$PRINT_RESOLVED_CONFIG" -eq 1 ]]; then
+  DEPLOY_PRINT_DOMAIN="$DOMAIN" \
+  DEPLOY_PRINT_BLOSSOM="$BLOSSOM_DOMAIN" \
+  DEPLOY_PRINT_GRASP="$GRASP_DOMAIN" \
+  DEPLOY_PRINT_RELAY="$RELAY_DOMAIN" \
+  DEPLOY_PRINT_RELAY_SOURCE="$RELAY_DOMAIN_SOURCE" \
+  DEPLOY_PRINT_PROFILE="$RUNTIME_PROFILE" \
+  DEPLOY_PRINT_CVM_SYSTEMD="$CVM_USE_SYSTEMD" \
+  python3 - <<'PY'
+import json, os
+print(json.dumps({
+    'domain': os.environ.get('DEPLOY_PRINT_DOMAIN', ''),
+    'blossomDomain': os.environ.get('DEPLOY_PRINT_BLOSSOM', ''),
+    'graspDomain': os.environ.get('DEPLOY_PRINT_GRASP', ''),
+    'relayDomain': os.environ.get('DEPLOY_PRINT_RELAY', ''),
+    'relayDomainSource': os.environ.get('DEPLOY_PRINT_RELAY_SOURCE', ''),
+    'runtimeProfile': os.environ.get('DEPLOY_PRINT_PROFILE', ''),
+    'cvmUseSystemd': os.environ.get('DEPLOY_PRINT_CVM_SYSTEMD', '0') == '1',
+    'adminPubkeys': os.environ.get('SPACE_ADMIN_PUBKEYS', ''),
+    'dynamicEnabled': os.environ.get('SPACE_DYNAMIC_ENABLED', '0'),
+    'dynamicCreators': os.environ.get('SPACE_DYNAMIC_CREATORS', ''),
+    'dynamicSourceOrigins': os.environ.get('SPACE_DYNAMIC_SOURCE_ORIGINS', ''),
+    'indexLocalBlossom': os.environ.get('SPACE_INDEX_LOCAL_BLOSSOM', ''),
+    'artifactDir': os.environ.get('SPACE_ARTIFACT_DIR', ''),
+    'moderationFile': os.environ.get('SPACE_MODERATION_FILE', ''),
+    'turnUrls': os.environ.get('SPACE_TURN_URLS', ''),
+    'turnSecretPath': os.environ.get('SPACE_TURN_SECRET_PATH', ''),
+    'turnRelayOnly': os.environ.get('SPACE_TURN_RELAY_ONLY', '0'),
+}, indent=2))
+PY
+  exit 0
 fi
 
 DEPLOY_SERVICES=0
@@ -347,6 +587,9 @@ PM2_BIN="$DEPLOY_ROOT/tools/node_modules/pm2/bin/pm2"
 
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
 packages=(ca-certificates curl unzip tar xz-utils build-essential git pkg-config libssl-dev)
+if [[ "$RUNTIME_PROFILE" == "legacy-x64" ]]; then
+  packages+=(meson ninja-build libglib2.0-dev libexpat1-dev libjpeg-dev libpng-dev libwebp-dev libexif-dev liblcms2-dev)
+fi
 if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
   packages+=(nodejs npm)
 fi
@@ -368,6 +611,9 @@ install -d -m 755 \
   "$DEPLOY_ROOT/shared" \
   "$CLI_DOWNLOAD_DIR" \
   /etc/napplet-space
+if [[ "$RUNTIME_PROFILE" == "legacy-x64" ]]; then
+  install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 755 "$DEPLOY_ROOT/tools/legacy-images"
+fi
 install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 750 \
   "$STATE_DIR/pm2" \
   "$STATE_DIR/caddy" \
@@ -484,28 +730,7 @@ atomic_symlink() {
   mv -Tf "$tmp_link" "$link_path"
 }
 
-# Load operator runtime secrets from shared/server.env (outside uploaded archives).
-if [[ -f "$DEPLOY_ROOT/shared/server.env" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  source "$DEPLOY_ROOT/shared/server.env"
-  set +a
-fi
-
-export SPACE_SITE_ORIGIN="https://$DOMAIN"
-export SPACE_BLOSSOM_ORIGIN="https://$BLOSSOM_DOMAIN"
-export SPACE_CLI_DOWNLOAD_DIR="$CLI_DOWNLOAD_DIR"
-export SPACE_MODERATION_FILE="${SPACE_MODERATION_FILE:-$STATE_DIR/moderation/policy.json}"
-export SPACE_INDEX_DIR="${SPACE_INDEX_DIR:-$STATE_DIR/index}"
-export SPACE_COMMUNITY_DIR="${SPACE_COMMUNITY_DIR:-$STATE_DIR/community}"
-export SPACE_CATALOG_HOST="127.0.0.1"
-export SPACE_CATALOG_PORT="$CATALOG_PORT"
-export SPACE_CATALOG_URL="http://127.0.0.1:$CATALOG_PORT"
-export SPACE_PUBLICDEV=0
-export SPACE_PUBLICDEV_DIR=""
-if [[ -n "$ADMIN_PUBKEY" ]]; then
-  export SPACE_ADMIN_PUBKEYS="${SPACE_ADMIN_PUBKEYS:-$ADMIN_PUBKEY}"
-fi
+# Persist public deployment admin pubkeys when configured (operator secrets stay in server.env).
 if [[ -n "${SPACE_ADMIN_PUBKEYS:-}" ]]; then
   printf '%s\n' "$SPACE_ADMIN_PUBKEYS" > "$DEPLOY_ROOT/shared/admin-pubkeys"
   chmod 600 "$DEPLOY_ROOT/shared/admin-pubkeys"
@@ -553,6 +778,7 @@ fi
 
 PREVIOUS_SERVICES=$("$BUN_BIN" "$ACTIVE_SERVICES_DIR/scripts/deploy-state.ts" previous "$DEPLOY_ROOT/releases/services/current")
 PREVIOUS_WEB=$("$BUN_BIN" "$ACTIVE_SERVICES_DIR/scripts/deploy-state.ts" previous "$DEPLOY_ROOT/releases/web/current")
+PREVIOUS_LEGACY_CURRENT=$("$BUN_BIN" "$ACTIVE_SERVICES_DIR/scripts/deploy-state.ts" previous "$DEPLOY_ROOT/current")
 
 # Resolve Hosted Studio data dir for pre-cutover backups.
 if [[ -z "$STUDIO_DIR" ]]; then
@@ -582,6 +808,7 @@ if [[ "$SKIP_BACKUP" -eq 0 ]]; then
 fi
 
 # Build & verify services release.
+STUDIO_SOYLI_BUNDLE=""
 if [[ "$DEPLOY_SERVICES" -eq 1 ]]; then
   grasp_commit=$(node -p "require(process.argv[1]).commit" "$SERVICES_RELEASE/services/grasp/upstream.json")
   if [[ -f "$STATE_DIR/grasp/upstream.commit" && "$(cat "$STATE_DIR/grasp/upstream.commit")" != "$grasp_commit" ]]; then
@@ -591,20 +818,31 @@ if [[ "$DEPLOY_SERVICES" -eq 1 ]]; then
   systemd-run --scope --quiet --unit="napplet-services-build-$RELEASE_ID" \
     -p MemoryMax=3G -p CPUQuota=200% -p TasksMax=512 \
     runuser -u "$SERVICE_USER" -- env \
+      -u SPACE_MODERATION_FILE -u SPACE_ADMIN_PUBKEYS \
+      -u SPACE_DYNAMIC_CREATORS -u SPACE_DYNAMIC_ENABLED \
+      -u SPACE_DYNAMIC_SOURCE_ORIGINS -u SPACE_DYNAMIC_BUNDLE_DIR \
+      -u SPACE_INDEX_DIR -u SPACE_COMMUNITY_DIR \
+      -u SPACE_INDEX_LOCAL_BLOSSOM -u SPACE_ARTIFACT_DIR \
       PATH="$SERVICES_RELEASE/bin:$RUST_ROOT/bin:$GO_ROOT/go/bin:$DEPLOY_ROOT/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
       GOMAXPROCS=2 GOFLAGS=-p=2 CARGO_BUILD_JOBS=2 \
       nice -n 10 bash -ec '
         cd "$1"
         "$2" install --frozen-lockfile
+        if [[ "$3" == "legacy-x64" ]]; then
+          bash scripts/legacy-images.sh "$1" "$4"
+        fi
         "$2" run contracts:verify
         "$2" run typecheck
         "$2" run test:catalog
         "$2" scripts/relay.ts build "$1/bin/napplet-relay"
         "$2" scripts/blossom.ts build "$1/bin/blossom.js"
         "$2" scripts/grasp-build.ts "$1/bin/ngit-grasp"
-      ' -- "$SERVICES_RELEASE" "$BUN_BIN"
+      ' -- "$SERVICES_RELEASE" "$BUN_BIN" "$RUNTIME_PROFILE" "$DEPLOY_ROOT/tools/legacy-images"
 
   runuser -u "$SERVICE_USER" -- "$BUN_BIN" "$SERVICES_RELEASE/scripts/moderation-init.ts" "$SPACE_MODERATION_FILE"
+
+  # Default bundled fixture artifact dir when operator has not overridden SPACE_ARTIFACT_DIR.
+  export SPACE_ARTIFACT_DIR="${SPACE_ARTIFACT_DIR:-$SERVICES_RELEASE/packages/backend/data/artifacts}"
 
   # Resolve default discovery relays from @soytec/runtime without monolith packages/nostr file.
   if [[ -z "${SPACE_INDEX_RELAYS:-}" ]]; then
@@ -620,8 +858,61 @@ if [[ "$DEPLOY_SERVICES" -eq 1 ]]; then
   export SPACE_RELAY_CVM_BIND="${SPACE_RELAY_CVM_BIND:-127.0.0.1:19351}"
   export SPACE_CVM_PUBLIC_RELAYS="${SPACE_CVM_PUBLIC_RELAYS:-$relay_public_hint}"
   export SPACE_CVM_ANNOUNCE="${SPACE_CVM_ANNOUNCE:-1}"
+
+  # Blocker #3: Build & preflight dynamic backend workers when enabled (reusing soy-bwrap in tools/).
+  if [[ "${SPACE_DYNAMIC_ENABLED:-0}" == "1" ]]; then
+    [[ -n "${SPACE_DYNAMIC_CREATORS:-}" && -n "${SPACE_DYNAMIC_SOURCE_ORIGINS:-}" ]] || \
+      die "Dynamic backends require SPACE_DYNAMIC_CREATORS and SPACE_DYNAMIC_SOURCE_ORIGINS in shared/server.env or shared/cvm.env."
+    bash "$SERVICES_RELEASE/scripts/backend-sandbox-install.sh" "$DEPLOY_ROOT"
+    runuser -u "$SERVICE_USER" -- "$BUN_BIN" "$SERVICES_RELEASE/scripts/backend-workers.ts" "$SERVICES_RELEASE/bin/backend-workers"
+    touch "$SERVICES_RELEASE/dynamic-backends-enabled"
+    export SPACE_DYNAMIC_BUNDLE_DIR="$SERVICES_RELEASE/bin/backend-workers"
+    systemd-run --quiet --wait --pipe --collect \
+      --unit="napplet-backend-preflight-$RELEASE_ID" \
+      -p User="$SERVICE_USER" -p MemoryMax=1G -p MemorySwapMax=0 -p TasksMax=128 -p CPUQuota=200% \
+      -p Delegate=yes -p DelegateSubgroup=supervisor -p OOMPolicy=continue -p RuntimeMaxSec=30s \
+      -p NoNewPrivileges=yes -p PrivateTmp=yes -p ProtectHome=yes -p ProtectSystem=strict \
+      -p "ReadWritePaths=/sys/fs/cgroup/system.slice/napplet-backend-preflight-$RELEASE_ID.service" -- \
+      "$BUN_BIN" "$SERVICES_RELEASE/scripts/backend-preflight.ts" "$SPACE_DYNAMIC_BUNDLE_DIR"
+  fi
+
   SPACE_CVM_PUBKEY=$(runuser -u "$SERVICE_USER" -- env SPACE_CVM_KEY_PATH="$SPACE_CVM_KEY_PATH" "$BUN_BIN" "$SERVICES_RELEASE/apps/cvm/src/index.ts" --identity)
   export SPACE_CVM_PUBKEY
+
+  # Preserve or configure managed TURN when active or explicitly enabled.
+  turn_mode="${SPACE_MANAGED_TURN:-auto}"
+  if [[ "$turn_mode" == "1" ]] || { [[ "$turn_mode" == "auto" ]] && { systemctl is-active --quiet napplet-turn.service 2>/dev/null || [[ -f "$STATE_DIR/cvm/turn-secret" ]]; }; }; then
+    if [[ "$turn_mode" == "1" || -f /etc/napplet-turn/turnserver.conf ]]; then
+      bash "$SERVICES_RELEASE/scripts/turn-setup.sh" "$DOMAIN" "$STATE_DIR" "$SERVICE_USER"
+    fi
+    export SPACE_TURN_SECRET_PATH="${SPACE_TURN_SECRET_PATH:-$STATE_DIR/cvm/turn-secret}"
+    export SPACE_TURN_URLS="${SPACE_TURN_URLS:-turn:$DOMAIN:3478?transport=udp,turn:$DOMAIN:3478?transport=tcp}"
+  fi
+
+  # Blocker #2: When Hosted Studio is configured, build/verify a Bun-compatible pinned soyLI JS bundle
+  # under $DEPLOY_ROOT/tools/soyli/<version>/ readable by napplet-studio BEFORE activation.
+  if [[ -f "$STUDIO_CONFIG" && -f "$SERVICES_RELEASE/apps/studio/hosting/main.ts" ]]; then
+    if [[ -z "$STUDIO_SOYLI_VERSION" ]]; then
+      STUDIO_SOYLI_VERSION=$(node -p "require(process.argv[1]).components.soyli.version" "$SERVICES_RELEASE/deploy/manifest.json")
+    fi
+    install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 755 "$DEPLOY_ROOT/tools/soyli"
+    studio_soyli_dir="$DEPLOY_ROOT/tools/soyli/$STUDIO_SOYLI_VERSION"
+    STUDIO_SOYLI_BUNDLE="$studio_soyli_dir/soyli.js"
+    studio_soyli_args=(
+      --out-dir "$studio_soyli_dir"
+      --version "$STUDIO_SOYLI_VERSION"
+      --bun-bin "$BUN_BIN"
+    )
+    if [[ -n "$STUDIO_SOYLI_SOURCE" ]]; then
+      studio_soyli_args+=(--source-dir "$STUDIO_SOYLI_SOURCE")
+    fi
+    systemd-run --scope --quiet --unit="napplet-studio-soyli-$RELEASE_ID" \
+      -p MemoryMax=2G -p CPUQuota=200% -p TasksMax=256 \
+      runuser -u "$SERVICE_USER" -- env \
+        PATH="$SERVICES_RELEASE/bin:$DEPLOY_ROOT/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+        "$BUN_BIN" "$SERVICES_RELEASE/scripts/build-studio-soyli.ts" "${studio_soyli_args[@]}"
+    chmod -R a+rX "$studio_soyli_dir"
+  fi
 fi
 
 # Build & verify stateless web release (soytec/napplet-soy).
@@ -641,13 +932,14 @@ fi
 CATALOG_SMOKE_PID=""
 WEB_SMOKE_PID=""
 ACTIVATED=0
+STUDIO_CONFIG_MODIFIED=0
 SHARED_CANDIDATE=""
 SHARED_PARENT_HASH=""
 SHARED_ACTIVE_HASH=""
 HOST_CADDY_MODIFIED=0
 FRAGMENT_CADDY_MODIFIED=0
 HAD_PREVIOUS_FRAGMENT=0
-[[ -f /etc/napplet-space/Caddyfile ]] && HAD_PREVIOUS_FRAGMENT=1
+[[ -f "$CADDY_FRAGMENT" ]] && HAD_PREVIOUS_FRAGMENT=1
 
 stop_smoke_procs() {
   if [[ -n "$WEB_SMOKE_PID" ]]; then
@@ -718,12 +1010,24 @@ on_deploy_error() {
         --state-dir "$STATE_DIR" \
         --component "$rb_component" \
         --proxy-mode "$PROXY_MODE" \
+        --caddy-config "$CADDY_FRAGMENT" \
+        --studio-config "$STUDIO_CONFIG" \
+        --cvm-service-file "$CVM_SERVICE_FILE" \
         --catalog-url "http://127.0.0.1:$CATALOG_PORT" \
         --web-url "http://127.0.0.1:$WEB_PORT" \
         --skip-smoke \
         --bun-bin "$BUN_BIN" || true
     else
-      printf 'Deployment failed on initial install; restoring host Caddy configuration if modified.\n' >&2
+      printf 'Deployment failed on initial install; restoring prior current symlink, Studio, and host Caddy configuration if modified.\n' >&2
+      if [[ "$DEPLOY_SERVICES" -eq 1 && -n "${PREVIOUS_LEGACY_CURRENT:-}" && "$PREVIOUS_LEGACY_CURRENT" != "$SERVICES_RELEASE" && -d "$PREVIOUS_LEGACY_CURRENT" ]]; then
+        atomic_symlink "$PREVIOUS_LEGACY_CURRENT" "$DEPLOY_ROOT/current" || true
+      fi
+      if [[ "$STUDIO_CONFIG_MODIFIED" -eq 1 && -f "$DEPLOY_ROOT/shared/studio.json.previous" ]]; then
+        "$BUN_BIN" "$ACTIVE_SERVICES_DIR/scripts/build-studio-soyli.ts" \
+          --restore-studio-config "$STUDIO_CONFIG" \
+          --backup-path "$DEPLOY_ROOT/shared/studio.json.previous" || true
+        systemctl restart napplet-studio.service || true
+      fi
       restore_initial_caddy_on_error
     fi
   fi
@@ -748,11 +1052,16 @@ if [[ "$DEPLOY_SERVICES" -eq 1 ]]; then
     SPACE_MODERATION_FILE="$SPACE_MODERATION_FILE" \
     SPACE_ADMIN_PUBKEYS="${SPACE_ADMIN_PUBKEYS:-}" \
     SPACE_INDEX_DIR="$SPACE_INDEX_DIR" \
+    SPACE_INDEX_LOCAL_BLOSSOM="${SPACE_INDEX_LOCAL_BLOSSOM:-}" \
     SPACE_COMMUNITY_DIR="$SPACE_COMMUNITY_DIR" \
     SPACE_CVM_PUBKEY="${SPACE_CVM_PUBKEY:-}" \
     SPACE_CVM_PUBLIC_RELAYS="${SPACE_CVM_PUBLIC_RELAYS:-}" \
     SPACE_BLOSSOM_ORIGIN="$SPACE_BLOSSOM_ORIGIN" \
     SPACE_CLI_DOWNLOAD_DIR="$SPACE_CLI_DOWNLOAD_DIR" \
+    SPACE_ARTIFACT_DIR="${SPACE_ARTIFACT_DIR:-}" \
+    SPACE_DYNAMIC_ENABLED="${SPACE_DYNAMIC_ENABLED:-0}" \
+    SPACE_DYNAMIC_CREATORS="${SPACE_DYNAMIC_CREATORS:-}" \
+    SPACE_DYNAMIC_SOURCE_ORIGINS="${SPACE_DYNAMIC_SOURCE_ORIGINS:-}" \
     "$BUN_BIN" "$SERVICES_RELEASE/services/catalog-api/server.ts" > "$SERVICES_RELEASE/smoke-catalog.log" 2>&1 &
   CATALOG_SMOKE_PID=$!
 
@@ -849,6 +1158,7 @@ write_runtime_env() {
     printf 'SPACE_GRASP_ORIGIN=%q\n' "https://$GRASP_DOMAIN"
     printf 'SPACE_GRASP_BIND=%q\n' "127.0.0.1:$GRASP_PORT"
     printf 'SPACE_GRASP_INSTANCE=%q\n' "$DOMAIN"
+    printf 'SPACE_RELAY_DOMAIN=%q\n' "$RELAY_DOMAIN"
     printf 'SPACE_RELAY_ORIGIN=%q\n' "https://${RELAY_DOMAIN:-$DOMAIN/relay}"
     printf 'SPACE_RELAY_ALIASES=%q\n' "https://$DOMAIN/relay"
     printf 'SPACE_RELAY_BIND=%q\n' "127.0.0.1:$RELAY_PORT"
@@ -860,18 +1170,26 @@ write_runtime_env() {
     printf 'SPACE_WEB_PORT=%q\n' "$WEB_PORT"
     printf 'SPACE_STUDIO_PORT=%q\n' "$STUDIO_PORT"
     printf 'SPACE_CLI_DOWNLOAD_DIR=%q\n' "$CLI_DOWNLOAD_DIR"
+    printf 'SPACE_ARTIFACT_DIR=%q\n' "${SPACE_ARTIFACT_DIR:-}"
     printf 'SPACE_MODERATION_FILE=%q\n' "$SPACE_MODERATION_FILE"
     printf 'SPACE_INDEX_DIR=%q\n' "$SPACE_INDEX_DIR"
     printf 'SPACE_INDEX_RELAYS=%q\n' "${SPACE_INDEX_RELAYS:-}"
     printf 'SPACE_INDEX_HINTS=%q\n' "${SPACE_INDEX_HINTS:-}"
+    printf 'SPACE_INDEX_LOCAL_BLOSSOM=%q\n' "${SPACE_INDEX_LOCAL_BLOSSOM:-}"
     printf 'SPACE_COMMUNITY_DIR=%q\n' "$SPACE_COMMUNITY_DIR"
     printf 'SPACE_CVM_KEY_PATH=%q\n' "${SPACE_CVM_KEY_PATH:-$STATE_DIR/cvm/identity}"
     printf 'SPACE_CVM_DATA_PATH=%q\n' "${SPACE_CVM_DATA_PATH:-$STATE_DIR/cvm/boards.sqlite}"
     printf 'SPACE_CVM_RELAYS=%q\n' "${SPACE_CVM_RELAYS:-ws://127.0.0.1:19351}"
     printf 'SPACE_CVM_PUBLIC_RELAYS=%q\n' "${SPACE_CVM_PUBLIC_RELAYS:-}"
     printf 'SPACE_CVM_ANNOUNCE=%q\n' "${SPACE_CVM_ANNOUNCE:-1}"
+    printf 'SPACE_CVM_MAX_PEERS=%q\n' "${SPACE_CVM_MAX_PEERS:-8}"
     printf 'SPACE_CVM_PUBKEY=%q\n' "${SPACE_CVM_PUBKEY:-}"
+    printf 'SPACE_TURN_URLS=%q\n' "${SPACE_TURN_URLS:-}"
+    printf 'SPACE_TURN_SECRET_PATH=%q\n' "${SPACE_TURN_SECRET_PATH:-}"
+    printf 'SPACE_TURN_RELAY_ONLY=%q\n' "${SPACE_TURN_RELAY_ONLY:-0}"
     printf 'SPACE_DYNAMIC_ENABLED=%q\n' "${SPACE_DYNAMIC_ENABLED:-0}"
+    printf 'SPACE_DYNAMIC_CREATORS=%q\n' "${SPACE_DYNAMIC_CREATORS:-}"
+    printf 'SPACE_DYNAMIC_SOURCE_ORIGINS=%q\n' "${SPACE_DYNAMIC_SOURCE_ORIGINS:-}"
     printf 'SPACE_PUBLICDEV=%q\n' "0"
   } > "$tmp"
   chmod 644 "$tmp"
@@ -971,7 +1289,8 @@ if [[ "$DEPLOY_SERVICES" -eq 1 ]]; then
     PM2_HOME="$STATE_DIR/pm2" BUN_BIN="$BUN_BIN" SPACE_RELEASE_DIR="$SERVICES_RELEASE" \
     SPACE_RELEASE_ID="$RELEASE_ID" SPACE_SERVICE_PREFIX=napplet \
     SPACE_INDEX_DIR="$SPACE_INDEX_DIR" SPACE_INDEX_RELAYS="$SPACE_INDEX_RELAYS" \
-    SPACE_INDEX_HINTS="$SPACE_INDEX_HINTS" SPACE_MODERATION_FILE="$SPACE_MODERATION_FILE" \
+    SPACE_INDEX_HINTS="$SPACE_INDEX_HINTS" SPACE_INDEX_LOCAL_BLOSSOM="${SPACE_INDEX_LOCAL_BLOSSOM:-}" \
+    SPACE_MODERATION_FILE="$SPACE_MODERATION_FILE" \
     node "$PM2_BIN" start "$SERVICES_RELEASE/infra/indexer.ecosystem.config.cjs" --update-env
 
   idx_ok=0
@@ -993,9 +1312,14 @@ if [[ "$DEPLOY_SERVICES" -eq 1 ]]; then
     SPACE_SITE_ORIGIN="$SPACE_SITE_ORIGIN" SPACE_BLOSSOM_ORIGIN="$SPACE_BLOSSOM_ORIGIN" \
     SPACE_MODERATION_FILE="$SPACE_MODERATION_FILE" SPACE_ADMIN_PUBKEYS="${SPACE_ADMIN_PUBKEYS:-}" \
     SPACE_INDEX_DIR="$SPACE_INDEX_DIR" SPACE_INDEX_RELAYS="$SPACE_INDEX_RELAYS" \
-    SPACE_INDEX_HINTS="$SPACE_INDEX_HINTS" SPACE_COMMUNITY_DIR="$SPACE_COMMUNITY_DIR" \
+    SPACE_INDEX_HINTS="$SPACE_INDEX_HINTS" SPACE_INDEX_LOCAL_BLOSSOM="${SPACE_INDEX_LOCAL_BLOSSOM:-}" \
+    SPACE_COMMUNITY_DIR="$SPACE_COMMUNITY_DIR" \
     SPACE_CVM_PUBKEY="$SPACE_CVM_PUBKEY" SPACE_CVM_RELAYS="$SPACE_CVM_RELAYS" \
     SPACE_CVM_PUBLIC_RELAYS="$SPACE_CVM_PUBLIC_RELAYS" SPACE_CLI_DOWNLOAD_DIR="$SPACE_CLI_DOWNLOAD_DIR" \
+    SPACE_ARTIFACT_DIR="${SPACE_ARTIFACT_DIR:-$SERVICES_RELEASE/packages/backend/data/artifacts}" \
+    SPACE_DYNAMIC_ENABLED="${SPACE_DYNAMIC_ENABLED:-0}" \
+    SPACE_DYNAMIC_CREATORS="${SPACE_DYNAMIC_CREATORS:-}" \
+    SPACE_DYNAMIC_SOURCE_ORIGINS="${SPACE_DYNAMIC_SOURCE_ORIGINS:-}" \
     node "$PM2_BIN" start "$SERVICES_RELEASE/infra/catalog.ecosystem.config.cjs" --update-env
 
   live_cat_ok=0
@@ -1008,16 +1332,34 @@ if [[ "$DEPLOY_SERVICES" -eq 1 ]]; then
   done
   [[ "$live_cat_ok" -eq 1 ]] || die "Catalog API failed readiness check on 127.0.0.1:$CATALOG_PORT"
 
-  pm2_run delete napplet-cvm || true
-  runuser -u "$SERVICE_USER" -- env \
-    PM2_HOME="$STATE_DIR/pm2" BUN_BIN="$BUN_BIN" SPACE_RELEASE_DIR="$SERVICES_RELEASE" \
-    SPACE_CVM_KEY_PATH="$SPACE_CVM_KEY_PATH" SPACE_CVM_DATA_PATH="$SPACE_CVM_DATA_PATH" \
-    SPACE_CVM_RELAYS="$SPACE_CVM_RELAYS" SPACE_CVM_PUBLIC_RELAYS="$SPACE_CVM_PUBLIC_RELAYS" \
-    SPACE_CVM_ANNOUNCE="$SPACE_CVM_ANNOUNCE" SPACE_DYNAMIC_ENABLED=0 \
-    node "$PM2_BIN" start "$SERVICES_RELEASE/infra/cvm.ecosystem.config.cjs" --update-env
-  runuser -u "$SERVICE_USER" -- env \
-    SPACE_CVM_PUBKEY="$SPACE_CVM_PUBKEY" SPACE_CVM_RELAYS="$SPACE_CVM_RELAYS" SPACE_DYNAMIC_ENABLED=0 \
-    "$BUN_BIN" "$SERVICES_RELEASE/scripts/cvm-health.ts"
+  # Blocker #3: Strict CVM exclusivity — NEVER run both systemd napplet-cvm.service and PM2 napplet-cvm
+  # against the same identity + boards.sqlite.
+  if [[ "$CVM_USE_SYSTEMD" -eq 1 ]]; then
+    pm2_run delete napplet-cvm || true
+    bash "$SERVICES_RELEASE/scripts/backend-service.sh" \
+      "$SERVICES_RELEASE" "$BUN_BIN" "$DEPLOY_ROOT" "$STATE_DIR" "$SERVICE_USER"
+    runuser -u "$SERVICE_USER" -- env \
+      SPACE_CVM_PUBKEY="$SPACE_CVM_PUBKEY" SPACE_CVM_RELAYS="$SPACE_CVM_RELAYS" \
+      SPACE_DYNAMIC_ENABLED="${SPACE_DYNAMIC_ENABLED:-0}" \
+      "$BUN_BIN" "$SERVICES_RELEASE/scripts/cvm-health.ts"
+  else
+    if [[ -f "$CVM_SERVICE_FILE" ]]; then
+      systemctl disable --now napplet-cvm.service || true
+    fi
+    pm2_run delete napplet-cvm || true
+    runuser -u "$SERVICE_USER" -- env \
+      PM2_HOME="$STATE_DIR/pm2" BUN_BIN="$BUN_BIN" SPACE_RELEASE_DIR="$SERVICES_RELEASE" \
+      SPACE_CVM_KEY_PATH="$SPACE_CVM_KEY_PATH" SPACE_CVM_DATA_PATH="$SPACE_CVM_DATA_PATH" \
+      SPACE_CVM_RELAYS="$SPACE_CVM_RELAYS" SPACE_CVM_PUBLIC_RELAYS="$SPACE_CVM_PUBLIC_RELAYS" \
+      SPACE_CVM_ANNOUNCE="$SPACE_CVM_ANNOUNCE" SPACE_CVM_MAX_PEERS="${SPACE_CVM_MAX_PEERS:-8}" \
+      SPACE_TURN_URLS="${SPACE_TURN_URLS:-}" SPACE_TURN_SECRET_PATH="${SPACE_TURN_SECRET_PATH:-}" \
+      SPACE_TURN_RELAY_ONLY="${SPACE_TURN_RELAY_ONLY:-0}" \
+      SPACE_MODERATION_FILE="$SPACE_MODERATION_FILE" SPACE_DYNAMIC_ENABLED=0 \
+      node "$PM2_BIN" start "$SERVICES_RELEASE/infra/cvm.ecosystem.config.cjs" --update-env
+    runuser -u "$SERVICE_USER" -- env \
+      SPACE_CVM_PUBKEY="$SPACE_CVM_PUBKEY" SPACE_CVM_RELAYS="$SPACE_CVM_RELAYS" SPACE_DYNAMIC_ENABLED=0 \
+      "$BUN_BIN" "$SERVICES_RELEASE/scripts/cvm-health.ts"
+  fi
 
   if [[ -n "${BUILDER_CVM_RELAYS:-}" ]]; then
     pm2_run delete napplet-builder-cvm || true
@@ -1029,7 +1371,15 @@ if [[ "$DEPLOY_SERVICES" -eq 1 ]]; then
       node "$PM2_BIN" start "$SERVICES_RELEASE/infra/builder-cvm.ecosystem.config.cjs" --update-env
   fi
 
-  if [[ -f /etc/napplet-space/studio.json && -f "$SERVICES_RELEASE/apps/studio/hosting/main.ts" ]]; then
+  if [[ -f "$STUDIO_CONFIG" && -f "$SERVICES_RELEASE/apps/studio/hosting/main.ts" ]]; then
+    if [[ -n "$STUDIO_SOYLI_BUNDLE" && -f "$STUDIO_SOYLI_BUNDLE" ]]; then
+      "$BUN_BIN" "$SERVICES_RELEASE/scripts/build-studio-soyli.ts" \
+        --update-studio-config "$STUDIO_CONFIG" \
+        --studio-bun-bin "$DEPLOY_ROOT/current/bin/bun" \
+        --soyli-bundle "$STUDIO_SOYLI_BUNDLE" \
+        --backup-path "$DEPLOY_ROOT/shared/studio.json.previous"
+      STUDIO_CONFIG_MODIFIED=1
+    fi
     install -o root -g root -m 644 "$SERVICES_RELEASE/infra/studio.service" /etc/systemd/system/napplet-studio.service
     install -o root -g root -m 755 "$SERVICES_RELEASE/scripts/studio-egress.sh" /usr/local/libexec/napplet-studio-egress
     systemctl daemon-reload

@@ -25,18 +25,21 @@ All operational scripts are compatible with **Bun 1.3.8 (`legacy-x64`)** and **B
       previous -> <prev-id>  # Previous web symlink for rollback
   current -> releases/services/current   # Compatibility symlink for napplet-studio.service
   shared/
-    runtime.env              # Auto-generated non-secret topology (origins, ports, relay hints) used by rollback.sh
+    runtime.env              # Auto-generated non-secret topology (origins, ports, relay domain, hints) used by rollback.sh
     server.env               # Operator-only runtime secrets (never committed or backed up in plaintext)
+    admin-pubkeys            # Persisted public admin hex pubkeys (loaded automatically when --admin-pubkey is omitted)
+    cvm.env                  # Narrow CVM/TURN/dynamic-backend EnvironmentFile for systemd napplet-cvm.service
+    studio.json.previous     # Pre-update snapshot of /etc/napplet-space/studio.json for rollback
     deploy-profile           # <proxy_mode>:<web_port>:<catalog_port>
     Caddyfile.next
     Caddyfile.previous
     Caddyfile.host.previous  # Shared Caddy mode only
   downloads/cli/<version>/   # Verified soyLI release tarballs & .sha256 files
-  tools/                     # Pinned Bun, Go, Rust, and PM2 toolchains
+  tools/                     # Pinned Bun, Go, Rust, PM2, legacy-images (libvips), soy-bwrap, and soyli/<version>/
 
 /var/lib/napplet-space/      # Persistent service state (index, community, blossom, relay, grasp, moderation, cvm, builder-cvm, pm2)
 /var/lib/napplet-studio/data # Bounded Hosted Studio storage (requests.sqlite, owners/*/studio.sqlite)
-/var/backups/napplet-space/  # Verified hot SQLite backups
+/var/backups/napplet-space/  # Verified pre-deploy hot SQLite snapshots and daily full-state archives (14-day retention)
 ```
 
 ---
@@ -164,28 +167,36 @@ sudo bash scripts/deploy-remote.sh \
 ```
 
 What `deploy-remote.sh` guarantees on every run:
-1. **CPU & Bun preflight**: enforces `scripts/deploy-cpu-check.sh` (`legacy-x64` pins Bun `1.3.8`) and executes a real JavaScriptCore sanity check.
-2. **Pre-cutover verified backup**: calls `scripts/backup.sh` and verifies `SHA256SUMS` + `PRAGMA integrity_check` before modifying live symlinks.
-3. **Candidate build & smoke**: builds in isolated versioned directories (`releases/{services,web}/<release-id>`) and runs `scripts/deploy-smoke.ts` against ephemeral candidate ports before cutting over.
-4. **Validated Caddy swap**: renders the split Caddyfile via `scripts/deploy-caddy.ts`, validates with `caddy validate`, and preserves `shared/Caddyfile.previous` before reload.
-5. **Post-cutover smoke & automatic rollback**: verifies live loopback + public edge via `scripts/deploy-smoke.ts`; any post-activation error triggers `scripts/rollback.sh` automatically.
+1. **CPU, Bun, and `sharp` (`legacy-x64`) preflight**: enforces `scripts/deploy-cpu-check.sh` (`legacy-x64` pins Bun `1.3.8`), executes a real JavaScriptCore sanity check, and automatically runs `scripts/legacy-images.sh` under `--runtime-profile legacy-x64` to rebuild `sharp` against generic x86-64 `libvips` (reusing cached `/opt/napplet-space/tools/legacy-images/`).
+2. **Hosted Studio `soyli` compatibility**: when `/etc/napplet-space/studio.json` exists, builds/verifies a Bun `1.3.8`-compatible pinned `soyli` JS bundle under `$DEPLOY_ROOT/tools/soyli/<version>/` via `scripts/build-studio-soyli.ts` and atomically updates only the `soyli` command array in `studio.json` (preserving permissions, ownership, and all other fields; restored cleanly on rollback).
+3. **Strict CVM exclusivity (`napplet-cvm.service` vs PM2)**: when systemd `napplet-cvm.service`, `shared/cvm.env`, or `SPACE_DYNAMIC_ENABLED=1` is active, rebuilds `bin/backend-workers/*` via `scripts/backend-workers.ts` (reusing `tools/soy-bwrap`), preserves `shared/cvm.env` (`SPACE_TURN_*`, `SPACE_MODERATION_FILE`, `SPACE_DYNAMIC_*`, `SPACE_CVM_*`), deletes any PM2 `napplet-cvm`, and restarts `napplet-cvm.service`. PM2 `napplet-cvm` is only used when systemd `napplet-cvm.service` is absent/inactive.
+4. **Persisted config & `relay.<domain>` safety guard**: automatically loads `shared/admin-pubkeys` when `--admin-pubkey` is omitted, passes full dynamic/Blossom/artifact env vars to `napplet-catalog` and `napplet-indexer`, persists `SPACE_RELAY_DOMAIN` in `shared/runtime.env`, and auto-inherits (or fails fast on ambiguity) any existing dedicated `relay.<domain>` block in `/etc/napplet-space/Caddyfile` so `wss://relay.<domain>` is never silently dropped.
+5. **Pre-cutover verified backup**: calls `scripts/backup.sh` and verifies `SHA256SUMS` + `PRAGMA integrity_check` before modifying live symlinks.
+6. **Candidate build & smoke**: builds in isolated versioned directories (`releases/{services,web}/<release-id>`) and runs `scripts/deploy-smoke.ts` against ephemeral candidate ports before cutting over.
+7. **Validated Caddy swap & automatic rollback**: renders the split Caddyfile via `scripts/deploy-caddy.ts`, validates with `caddy validate`, preserves `shared/Caddyfile.previous` before reload, and verifies live loopback + public edge via `scripts/deploy-smoke.ts`; any post-activation error triggers `scripts/rollback.sh` automatically.
 
 ---
 
-## 5. Hot SQLite Backup & Verified Restore (`scripts/backup.sh`)
+## 5. Backup & Verified Restore (`scripts/backup.sh`)
 
-`scripts/backup.sh` safely snapshots all active SQLite databases (`catalog-index`, `catalog-discovery`, `community`, `blossom`, `studio-requests`, `studio-state` including per-owner DBs, `builder-cvm`, and `cvm`), plus `moderation/policy.json` and release/manifest metadata. It uses `sqlite3 .backup` when available and automatically falls back to `bun:sqlite` `VACUUM INTO` when system `sqlite3` is absent.
+`scripts/backup.sh` supports two complementary modes:
+
+- **Daily full-state compressed archive (`napplet-space-backup.timer` / `--full-archive`)**: invoked with no arguments by `napplet-space-backup.service` (or explicitly via `--full-archive`). Quiesces managed services, snapshots Relay LMDB, GRASP Git, Blossom blobs, previews, all SQLite DBs (including `cvm/boards.sqlite.dynamic.sqlite` and hot-snapshotted Studio DBs without `vault.key`), and `shared/` config via `scripts/backup-data.py`, verifies every checksum and SQLite `PRAGMA integrity_check`, writes `/var/backups/napplet-space/napplet-<timestamp>.tar.gz` + `.sha256` (`0600`), and prunes older daily archives to keep the newest 14 (`--retain 14`).
+- **Pre-deploy / operator hot SQLite directory snapshot (`--out-dir <dir>`)**: zero-downtime hot backup of all active SQLite databases (`catalog-index`, `catalog-discovery`, `community`, `blossom`, `studio-requests`, `studio-state` including per-owner DBs, `builder-cvm`, `cvm`, and `cvm-dynamic` `boards.sqlite.dynamic.sqlite`), plus `moderation/policy.json` and release/manifest metadata. Uses `sqlite3 .backup` when available and automatically falls back to `bun:sqlite` `VACUUM INTO`.
 
 ```bash
-# Create a verified hot backup
+# Daily full-state compressed archive with 14-day retention (exact systemd timer invocation)
+sudo bash /opt/napplet-space/current/scripts/backup.sh
+
+# Create a verified zero-downtime hot SQLite backup
 sudo bash scripts/backup.sh \
   --state-dir /var/lib/napplet-space \
   --studio-dir /var/lib/napplet-studio/data \
   --deploy-root /opt/napplet-space \
   --out-dir /var/backups/napplet-space/manual-$(date -u +%Y%m%dT%H%M%SZ)
 
-# Independently verify an existing backup (SHA256SUMS + backup-manifest.json + PRAGMA integrity_check)
-sudo bash scripts/backup.sh --verify /var/backups/napplet-space/<backup-dir>
+# Independently verify either a hot backup directory OR a daily full-state .tar.gz archive
+sudo bash scripts/backup.sh --verify /var/backups/napplet-space/<backup-dir-or-archive.tar.gz>
 
 # Preview a restore without writing to disk
 sudo bash scripts/backup.sh \

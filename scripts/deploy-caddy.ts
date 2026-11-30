@@ -280,6 +280,87 @@ export function renderCaddyfile(config: CaddyConfig): string {
 }
 
 /**
+ * Detect whether an existing Napplet Caddyfile fragment already serves a dedicated relay vhost
+ * (such as `relay.<site>`) so upgrades never silently drop `wss://relay.<site>`.
+ */
+export function detectExistingRelayDomain(
+  caddyfile: string,
+  options: {
+    site: string;
+    blossom?: string;
+    grasp?: string;
+    relayPort?: number;
+  },
+): string | null {
+  const site = options.site.trim();
+  const known = new Set<string>([
+    site,
+    site.startsWith('www.') ? site : `www.${site}`,
+    options.blossom?.trim() || `blossom.${site}`,
+    options.grasp?.trim() || `git.${site}`,
+  ]);
+  const relayPort = options.relayPort ?? DEFAULT_CADDY_PORTS.relay;
+  const expectedRelayHost = `relay.${site}`;
+
+  const lines = caddyfile.split('\n');
+  let depth = 0;
+  let currentHost: string | null = null;
+  let currentBody: string[] = [];
+  const blocks: Array<{ host: string; body: string }> = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/#.*$/, '').trim();
+    if (!line) continue;
+    if (depth === 0) {
+      const m = /^([a-z0-9.-]+)\s*\{$/.exec(line);
+      if (m) {
+        currentHost = m[1];
+        currentBody = [];
+        depth = 1;
+        continue;
+      }
+      if (line.includes('{')) {
+        depth += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length;
+      }
+      continue;
+    }
+    const opens = (line.match(/\{/g) ?? []).length;
+    const closes = (line.match(/\}/g) ?? []).length;
+    depth += opens - closes;
+    if (depth <= 0) {
+      if (currentHost) {
+        blocks.push({ host: currentHost, body: currentBody.join('\n') });
+      }
+      currentHost = null;
+      currentBody = [];
+      depth = 0;
+    } else if (currentHost) {
+      currentBody.push(line);
+    }
+  }
+
+  const relayCandidates: string[] = [];
+  for (const block of blocks) {
+    if (known.has(block.host)) continue;
+    if (!BARE_HOSTNAME_RE.test(block.host)) continue;
+    const proxiesToRelay = new RegExp(`reverse_proxy\\s+127\\.0\\.0\\.1:${relayPort}\\b`).test(
+      block.body,
+    );
+    if (block.host === expectedRelayHost || proxiesToRelay) {
+      relayCandidates.push(block.host);
+    }
+  }
+
+  if (relayCandidates.length === 0) return null;
+  if (relayCandidates.length > 1) {
+    throw new Error(
+      `Multiple dedicated relay domains found in existing Caddyfile (${relayCandidates.join(', ')}). Pass --relay-domain explicitly.`,
+    );
+  }
+  return relayCandidates[0];
+}
+
+/**
  * Safely insert or swap the managed `import <fragment>` directive inside a shared host Caddyfile
  * without modifying any other site blocks.
  */
@@ -328,6 +409,7 @@ function parseCliArgs(argv: string[]) {
   let fragmentPath: string | undefined;
   let candidatePath: string | undefined;
   let hostOutput: string | undefined;
+  let detectRelayPath: string | undefined;
   const ports: Partial<CaddyPorts> = {};
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -413,6 +495,9 @@ function parseCliArgs(argv: string[]) {
       case '--host-output':
         hostOutput = next();
         break;
+      case '--detect-relay-domain':
+        detectRelayPath = next();
+        break;
       case '--help':
       case '-h':
         console.log(
@@ -461,12 +546,28 @@ function parseCliArgs(argv: string[]) {
     fragmentPath,
     candidatePath,
     hostOutput,
+    detectRelayPath,
   };
 }
 
 if (import.meta.main) {
   try {
     const parsed = parseCliArgs(process.argv.slice(2));
+    if (parsed.detectRelayPath) {
+      if (!parsed.site) {
+        throw new Error('--detect-relay-domain requires --site <domain>.');
+      }
+      const detected = detectExistingRelayDomain(readFileSync(parsed.detectRelayPath, 'utf8'), {
+        site: parsed.site,
+        blossom: parsed.blossom || undefined,
+        grasp: parsed.grasp || undefined,
+        relayPort: parsed.ports.relay,
+      });
+      if (detected) {
+        process.stdout.write(`${detected}\n`);
+      }
+      process.exit(0);
+    }
     if (parsed.mergeHost) {
       if (!parsed.fragmentPath || !parsed.candidatePath || !parsed.hostOutput) {
         throw new Error(

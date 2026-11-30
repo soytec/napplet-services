@@ -19,6 +19,8 @@ SKIP_SERVICE_RELOAD=0
 SKIP_SMOKE=0
 CADDY_CONFIG=""
 HOST_CADDY_CONFIG=""
+STUDIO_CONFIG="${NAPPLET_STUDIO_CONFIG:-/etc/napplet-space/studio.json}"
+CVM_SERVICE_FILE="${NAPPLET_CVM_SERVICE_FILE:-/etc/systemd/system/napplet-cvm.service}"
 CADDY_BIN=""
 PROXY_MODE=""
 CATALOG_URL=""
@@ -44,6 +46,8 @@ Options:
   --skip-smoke                   Skip post-rollback scripts/deploy-smoke.ts verification
   --caddy-config <path>          Active Caddyfile path (default: /etc/napplet-space/Caddyfile)
   --host-caddy-config <path>     Shared host Caddyfile path (default: /etc/caddy/Caddyfile)
+  --studio-config <path>         Hosted Studio config path (default: /etc/napplet-space/studio.json)
+  --cvm-service-file <path>      Systemd CVM unit path (default: /etc/systemd/system/napplet-cvm.service)
   --caddy-bin <path>             Caddy binary path for `caddy validate`
   --proxy-mode dedicated|shared  Caddy mode (default: read from shared/deploy-profile)
   --catalog-url <url>            Catalog API URL for smoke check (default: http://127.0.0.1:19350)
@@ -96,6 +100,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --host-caddy-config)
       HOST_CADDY_CONFIG="${2:?--host-caddy-config requires a path}"
+      shift 2
+      ;;
+    --studio-config)
+      STUDIO_CONFIG="${2:?--studio-config requires a path}"
+      shift 2
+      ;;
+    --cvm-service-file)
+      CVM_SERVICE_FILE="${2:?--cvm-service-file requires a path}"
       shift 2
       ;;
     --caddy-bin)
@@ -308,6 +320,11 @@ HAS_CADDY_HOST_SNAPSHOT=0
 if [[ -f "$CADDY_HOST_SNAPSHOT" && ! -L "$CADDY_HOST_SNAPSHOT" ]]; then
   HAS_CADDY_HOST_SNAPSHOT=1
 fi
+STUDIO_SNAPSHOT="$DEPLOY_ROOT/shared/studio.json.previous"
+HAS_STUDIO_SNAPSHOT=0
+if [[ -n "$SERVICES_TARGET" && -f "$STUDIO_SNAPSHOT" && ! -L "$STUDIO_SNAPSHOT" ]]; then
+  HAS_STUDIO_SNAPSHOT=1
+fi
 
 resolve_caddy_bin() {
   if [[ -n "$CADDY_BIN" ]]; then
@@ -413,6 +430,10 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     printf '[dry-run] Shared host Caddyfile snapshot available at %s (target: %s)\n' \
       "$CADDY_HOST_SNAPSHOT" "$HOST_CADDY_CONFIG"
   fi
+  if [[ "$HAS_STUDIO_SNAPSHOT" -eq 1 ]]; then
+    printf '[dry-run] Restore Studio config snapshot %s -> %s\n' \
+      "$STUDIO_SNAPSHOT" "$STUDIO_CONFIG"
+  fi
   if [[ "$SKIP_SERVICE_RELOAD" -eq 0 ]]; then
     printf '[dry-run] Reload PM2 + systemd units for component=%s and run scripts/deploy-smoke.ts\n' "$COMPONENT"
   else
@@ -466,6 +487,51 @@ if [[ "$PROXY_MODE" == "shared" && "$HAS_CADDY_HOST_SNAPSHOT" -eq 1 ]]; then
       CADDY_RESTORED=1
       printf 'Restored shared host Caddyfile snapshot -> %s\n' "$HOST_CADDY_CONFIG"
     fi
+  fi
+fi
+
+# Phase 4b: Restore previous Hosted Studio studio.json snapshot if present (preserving perms/ownership).
+if [[ "$HAS_STUDIO_SNAPSHOT" -eq 1 ]]; then
+  if [[ "$SKIP_SERVICE_RELOAD" -eq 0 || "$STUDIO_CONFIG" != "/etc/napplet-space/studio.json" ]]; then
+    studio_helper=""
+    for candidate in \
+      "${SERVICES_TARGET:+$SERVICES_TARGET/scripts/build-studio-soyli.ts}" \
+      "$DEPLOY_ROOT/releases/services/current/scripts/build-studio-soyli.ts" \
+      "$SCRIPT_DIR/build-studio-soyli.ts"
+    do
+      if [[ -n "$candidate" && -f "$candidate" ]]; then
+        studio_helper="$candidate"
+        break
+      fi
+    done
+    if [[ -n "$studio_helper" && -n "$BUN_BIN" ]]; then
+      "$BUN_BIN" "$studio_helper" \
+        --restore-studio-config "$STUDIO_CONFIG" \
+        --backup-path "$STUDIO_SNAPSHOT" >/dev/null
+    else
+      python3 - "$STUDIO_CONFIG" "$STUDIO_SNAPSHOT" <<'PY'
+import json, os, sys
+cfg, snap = sys.argv[1], sys.argv[2]
+raw = open(snap, 'r', encoding='utf-8').read()
+obj = json.loads(raw)
+assert isinstance(obj, dict)
+mode, uid, gid = 0o640, None, None
+if os.path.exists(cfg):
+    st = os.lstat(cfg)
+    if os.path.islink(cfg):
+        raise SystemExit('Refusing to overwrite symlinked Studio config')
+    mode, uid, gid = st.st_mode & 0o7777, st.st_uid, st.st_gid
+os.makedirs(os.path.dirname(cfg), exist_ok=True)
+tmp = f"{cfg}.rollback.{os.getpid()}"
+with open(tmp, 'w', encoding='utf-8') as f:
+    f.write(raw)
+if os.geteuid() == 0 and uid is not None and gid is not None:
+    os.chown(tmp, uid, gid)
+os.chmod(tmp, mode)
+os.replace(tmp, cfg)
+PY
+    fi
+    printf 'Restored Studio config snapshot -> %s\n' "$STUDIO_CONFIG"
   fi
 fi
 
@@ -537,8 +603,49 @@ if [[ -f "$DEPLOY_ROOT/shared/server.env" ]]; then
   source "$DEPLOY_ROOT/shared/server.env"
   set +a
 fi
+if [[ -f "$DEPLOY_ROOT/shared/cvm.env" && ! -L "$DEPLOY_ROOT/shared/cvm.env" ]]; then
+  rb_cvm_exports=$(python3 - "$DEPLOY_ROOT/shared/cvm.env" <<'PY'
+import os, shlex, sys
+allowed = {
+    'SPACE_CVM_KEY_PATH',
+    'SPACE_CVM_DATA_PATH',
+    'SPACE_CVM_RELAYS',
+    'SPACE_CVM_PUBLIC_RELAYS',
+    'SPACE_CVM_ANNOUNCE',
+    'SPACE_CVM_MAX_PEERS',
+    'SPACE_TURN_URLS',
+    'SPACE_TURN_SECRET_PATH',
+    'SPACE_TURN_RELAY_ONLY',
+    'SPACE_DYNAMIC_ENABLED',
+    'SPACE_DYNAMIC_CREATORS',
+    'SPACE_DYNAMIC_SOURCE_ORIGINS',
+    'SPACE_MODERATION_FILE',
+}
+with open(sys.argv[1], 'r', encoding='utf-8') as f:
+    for raw in f:
+        line = raw.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        key, val = line.split('=', 1)
+        key = key.strip()
+        if key not in allowed or os.environ.get(key):
+            continue
+        val = val.strip()
+        try:
+            parts = shlex.split(val)
+            parsed = parts[0] if len(parts) == 1 else val.strip(chr(34) + chr(39))
+        except ValueError:
+            parsed = val.strip(chr(34) + chr(39))
+        if parsed != '':
+            print(f'export {key}={shlex.quote(parsed)}')
+PY
+  )
+  if [[ -n "$rb_cvm_exports" ]]; then
+    eval "$rb_cvm_exports"
+  fi
+fi
 if [[ -z "${SPACE_ADMIN_PUBKEYS:-}" && -f "$DEPLOY_ROOT/shared/admin-pubkeys" ]]; then
-  SPACE_ADMIN_PUBKEYS=$(cat "$DEPLOY_ROOT/shared/admin-pubkeys")
+  SPACE_ADMIN_PUBKEYS=$(tr -d '\r\n' < "$DEPLOY_ROOT/shared/admin-pubkeys")
   export SPACE_ADMIN_PUBKEYS
 fi
 
@@ -616,25 +723,83 @@ if [[ -n "$SERVICES_TARGET" ]]; then
       "SPACE_INDEX_DIR=${SPACE_INDEX_DIR:-$STATE_DIR/index}" \
       "SPACE_INDEX_RELAYS=${SPACE_INDEX_RELAYS:-}" \
       "SPACE_INDEX_HINTS=${SPACE_INDEX_HINTS:-}" \
+      "SPACE_INDEX_LOCAL_BLOSSOM=${SPACE_INDEX_LOCAL_BLOSSOM:-}" \
       "SPACE_COMMUNITY_DIR=${SPACE_COMMUNITY_DIR:-$STATE_DIR/community}" \
       "SPACE_CVM_PUBKEY=${SPACE_CVM_PUBKEY:-}" \
       "SPACE_CVM_RELAYS=${SPACE_CVM_RELAYS:-}" \
       "SPACE_CVM_PUBLIC_RELAYS=${SPACE_CVM_PUBLIC_RELAYS:-}" \
       "SPACE_CLI_DOWNLOAD_DIR=${SPACE_CLI_DOWNLOAD_DIR:-$DEPLOY_ROOT/downloads/cli}" \
+      "SPACE_ARTIFACT_DIR=${SPACE_ARTIFACT_DIR:-$SERVICES_TARGET/packages/backend/data/artifacts}" \
+      "SPACE_DYNAMIC_ENABLED=${SPACE_DYNAMIC_ENABLED:-0}" \
+      "SPACE_DYNAMIC_CREATORS=${SPACE_DYNAMIC_CREATORS:-}" \
+      "SPACE_DYNAMIC_SOURCE_ORIGINS=${SPACE_DYNAMIC_SOURCE_ORIGINS:-}" \
       "SPACE_PUBLICDEV=0" \
       -- "$SERVICES_TARGET/infra/catalog.ecosystem.config.cjs" --update-env
   fi
-  if [[ -f "$SERVICES_TARGET/infra/cvm.ecosystem.config.cjs" && -n "${SPACE_CVM_RELAYS:-}" ]]; then
+
+  # Blocker #3: Strict CVM exclusivity on rollback (systemd napplet-cvm.service vs PM2 napplet-cvm).
+  target_cvm_systemd=0
+  if [[ -f "$SERVICES_TARGET/dynamic-backends-enabled" || "${SPACE_DYNAMIC_ENABLED:-0}" == "1" ]]; then
+    target_cvm_systemd=1
+  elif [[ -f "$CVM_SERVICE_FILE" ]] && {
+    (command -v systemctl >/dev/null 2>&1 && { systemctl is-enabled --quiet napplet-cvm.service 2>/dev/null || systemctl is-active --quiet napplet-cvm.service 2>/dev/null; }) ||
+    [[ -f "$DEPLOY_ROOT/shared/cvm.env" ]];
+  }; then
+    target_cvm_systemd=1
+  fi
+
+  if [[ "$target_cvm_systemd" -eq 1 ]]; then
     pm2_run delete napplet-cvm || true
-    pm2_start_env \
-      "BUN_BIN=$svc_bun" "SPACE_RELEASE_DIR=$SERVICES_TARGET" "SPACE_RELEASE_ID=$svc_id" \
-      "SPACE_CVM_KEY_PATH=${SPACE_CVM_KEY_PATH:-$STATE_DIR/cvm/identity}" \
-      "SPACE_CVM_DATA_PATH=${SPACE_CVM_DATA_PATH:-$STATE_DIR/cvm/boards.sqlite}" \
-      "SPACE_CVM_RELAYS=$SPACE_CVM_RELAYS" \
-      "SPACE_CVM_PUBLIC_RELAYS=${SPACE_CVM_PUBLIC_RELAYS:-$SPACE_CVM_RELAYS}" \
-      "SPACE_CVM_ANNOUNCE=${SPACE_CVM_ANNOUNCE:-1}" \
-      "SPACE_DYNAMIC_ENABLED=${SPACE_DYNAMIC_ENABLED:-0}" \
-      -- "$SERVICES_TARGET/infra/cvm.ecosystem.config.cjs" --update-env
+    backend_svc_script=""
+    for candidate in \
+      "$SERVICES_TARGET/scripts/backend-service.sh" \
+      "$SCRIPT_DIR/backend-service.sh"
+    do
+      if [[ -f "$candidate" ]]; then
+        backend_svc_script="$candidate"
+        break
+      fi
+    done
+    if [[ -n "$backend_svc_script" ]]; then
+      if [[ -f "$SERVICES_TARGET/dynamic-backends-enabled" ]]; then
+        # Target release explicitly enabled dynamic backends; override any SPACE_DYNAMIC_ENABLED=0
+        # persisted in shared/runtime.env by a failed non-dynamic deploy.
+        SPACE_DYNAMIC_ENABLED=1 NAPPLET_CVM_SERVICE_FILE="$CVM_SERVICE_FILE" \
+          bash "$backend_svc_script" "$SERVICES_TARGET" "$svc_bun" "$DEPLOY_ROOT" "$STATE_DIR" "$SERVICE_USER"
+      else
+        NAPPLET_CVM_SERVICE_FILE="$CVM_SERVICE_FILE" \
+          bash "$backend_svc_script" "$SERVICES_TARGET" "$svc_bun" "$DEPLOY_ROOT" "$STATE_DIR" "$SERVICE_USER"
+      fi
+    else
+      if [[ -f "$DEPLOY_ROOT/shared/cvm.env.previous" ]]; then
+        cp "$DEPLOY_ROOT/shared/cvm.env.previous" "$DEPLOY_ROOT/shared/cvm.env.rollback.$$"
+        chmod 600 "$DEPLOY_ROOT/shared/cvm.env.rollback.$$"
+        mv -f "$DEPLOY_ROOT/shared/cvm.env.rollback.$$" "$DEPLOY_ROOT/shared/cvm.env"
+      fi
+      systemctl daemon-reload
+      systemctl restart napplet-cvm.service
+    fi
+  else
+    if [[ -f "$CVM_SERVICE_FILE" ]] && command -v systemctl >/dev/null 2>&1; then
+      systemctl disable --now napplet-cvm.service || true
+    fi
+    if [[ -f "$SERVICES_TARGET/infra/cvm.ecosystem.config.cjs" && -n "${SPACE_CVM_RELAYS:-}" ]]; then
+      pm2_run delete napplet-cvm || true
+      pm2_start_env \
+        "BUN_BIN=$svc_bun" "SPACE_RELEASE_DIR=$SERVICES_TARGET" "SPACE_RELEASE_ID=$svc_id" \
+        "SPACE_CVM_KEY_PATH=${SPACE_CVM_KEY_PATH:-$STATE_DIR/cvm/identity}" \
+        "SPACE_CVM_DATA_PATH=${SPACE_CVM_DATA_PATH:-$STATE_DIR/cvm/boards.sqlite}" \
+        "SPACE_CVM_RELAYS=$SPACE_CVM_RELAYS" \
+        "SPACE_CVM_PUBLIC_RELAYS=${SPACE_CVM_PUBLIC_RELAYS:-$SPACE_CVM_RELAYS}" \
+        "SPACE_CVM_ANNOUNCE=${SPACE_CVM_ANNOUNCE:-1}" \
+        "SPACE_CVM_MAX_PEERS=${SPACE_CVM_MAX_PEERS:-8}" \
+        "SPACE_TURN_URLS=${SPACE_TURN_URLS:-}" \
+        "SPACE_TURN_SECRET_PATH=${SPACE_TURN_SECRET_PATH:-}" \
+        "SPACE_TURN_RELAY_ONLY=${SPACE_TURN_RELAY_ONLY:-0}" \
+        "SPACE_MODERATION_FILE=${SPACE_MODERATION_FILE:-$STATE_DIR/moderation/policy.json}" \
+        "SPACE_DYNAMIC_ENABLED=0" \
+        -- "$SERVICES_TARGET/infra/cvm.ecosystem.config.cjs" --update-env
+    fi
   fi
   if [[ -f "$SERVICES_TARGET/infra/builder-cvm.ecosystem.config.cjs" && -n "${BUILDER_CVM_RELAYS:-}" ]]; then
     pm2_run delete napplet-builder-cvm || true
@@ -649,7 +814,7 @@ if [[ -n "$SERVICES_TARGET" ]]; then
       "BUILDER_CVM_ANNOUNCE=${BUILDER_CVM_ANNOUNCE:-0}" \
       -- "$SERVICES_TARGET/infra/builder-cvm.ecosystem.config.cjs" --update-env
   fi
-  if [[ -f /etc/napplet-space/studio.json && -f "$SERVICES_TARGET/infra/studio.service" ]]; then
+  if [[ -f "$STUDIO_CONFIG" && -f "$SERVICES_TARGET/infra/studio.service" ]]; then
     systemctl daemon-reload
     systemctl restart napplet-studio.service
   fi
