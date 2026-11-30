@@ -20,6 +20,7 @@
     "services/builder-cvm",
     "services/catalog-api",
     "services/indexer",
+    "tests/scripts",
     "tests/services"
   ],
   "exclude": ["node_modules", "**/dist", "**/.cache"]
