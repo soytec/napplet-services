@@ -24,7 +24,8 @@
     "serviceContracts": "1",
     "catalogSsrApi": "1",
     "hostedStudioHttpSse": "1",
-    "draftPreview": "1"
+    "draftPreview": "1",
+    "nappletCvm": "1"
   },
   "components": {
     "web": {
@@ -87,6 +88,14 @@
       "repository": "soytec/napplet-services",
       "entrypoint": "apps/cvm/src/index.ts",
       "release": "0.1.0"
+    },
+    "builderCvm": {
+      "repository": "soytec/napplet-services",
+      "entrypoint": "services/builder-cvm/main.ts",
+      "release": "0.1.0",
+      "protocol": "napplet-cvm-v1",
+      "transport": "contextvm-nostr",
+      "cpuProfile": "legacy-x64"
     }
   },
   "stateSchemas": {
@@ -95,6 +104,7 @@
     "blossomSqlite": 1,
     "studioStateSqlite": 1,
     "studioRequestsSqlite": 1,
+    "builderCvmSqlite": 1,
     "moderationPolicy": 1,
     "publicCache": 2
   }

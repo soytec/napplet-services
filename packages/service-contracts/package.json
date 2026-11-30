@@ -74,6 +74,18 @@
     "./studio/types": {
       "types": "./dist/studio/types.d.ts",
       "default": "./dist/studio/types.js"
+    },
+    "./builder-cvm": {
+      "types": "./dist/builder-cvm/index.d.ts",
+      "default": "./dist/builder-cvm/index.js"
+    },
+    "./builder-cvm/schemas": {
+      "types": "./dist/builder-cvm/schemas.d.ts",
+      "default": "./dist/builder-cvm/schemas.js"
+    },
+    "./builder-cvm/client": {
+      "types": "./dist/builder-cvm/client.d.ts",
+      "default": "./dist/builder-cvm/client.js"
     }
   },
   "dependencies": {

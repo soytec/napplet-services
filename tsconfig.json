@@ -17,6 +17,7 @@
     "packages",
     "scripts",
     "services/blossom",
+    "services/builder-cvm",
     "services/catalog-api",
     "services/indexer",
     "tests/services"
