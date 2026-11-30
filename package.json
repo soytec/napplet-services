@@ -59,6 +59,8 @@
   "devDependencies": {
     "@types/bun": "1.4.2",
     "@types/ws": "8.18.1",
+    "node-addon-api": "8.9.2",
+    "node-gyp": "12.4.0",
     "typescript": "7.0.2"
   }
 }

@@ -9,13 +9,25 @@ umask 077
 # (VACUUM INTO / PRAGMA integrity_check). Never copies secrets (server.env,
 # vault.key, identity keys, or TURN secrets).
 
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+INITIAL_ARGC=$#
+
 MODE="backup"
+if [[ "$INITIAL_ARGC" -eq 0 ]]; then
+  # Daily systemd timer (napplet-space-backup.service) invokes backup.sh with no arguments.
+  MODE="full-archive"
+fi
 STATE_DIR="/var/lib/napplet-space"
 STATE_DIR_EXPLICIT=0
 STUDIO_DIR=""
 STUDIO_TARGET=""
 DEPLOY_ROOT="/opt/napplet-space"
 DEPLOY_ROOT_EXPLICIT=0
+BACKUP_ROOT="/var/backups/napplet-space"
+RETAIN_COUNT="14"
+NO_QUIESCE=0
+LOCK_FILE="${NAPPLET_BACKUP_LOCK_FILE:-/var/lock/napplet-space-deploy.lock}"
+SERVICE_USER="${NAPPLET_SERVICE_USER:-napplet}"
 MODERATION_FILE=""
 BUILDER_CVM_DB=""
 OUT_DIR=""
@@ -30,23 +42,31 @@ SQLITE_ENGINE="${NAPPLET_BACKUP_SQLITE_ENGINE:-auto}"
 usage() {
   cat <<'EOF'
 Usage:
-  scripts/backup.sh [--state-dir <dir>] [--studio-dir <dir>] [--deploy-root <dir>] [--out-dir <dir>]
-  scripts/backup.sh --verify <backup-dir>
-  scripts/backup.sh --restore <backup-dir> --target <state-dir> [--studio-target <dir>] [--dry-run] [--force]
+  scripts/backup.sh                                    # Full-state daily compressed archive + 14-day retention (systemd timer mode)
+  scripts/backup.sh --full-archive [--state-dir <dir>] [--studio-dir <dir>] [--deploy-root <dir>] [--backup-root <dir>] [--retain <N>]
+  scripts/backup.sh [--state-dir <dir>] [--studio-dir <dir>] [--deploy-root <dir>] --out-dir <dir>
+  scripts/backup.sh --verify <backup-dir-or-archive.tar.gz>
+  scripts/backup.sh --restore <backup-dir-or-archive.tar.gz> --target <state-dir> [--studio-target <dir>] [--dry-run] [--force]
 
 Options:
+  --full-archive           Create a verified compressed full-state archive (Relay LMDB, GRASP Git, Blossom blobs, previews, all SQLite DBs, shared config) with retention pruning
+  --backup                 Create a hot SQLite + moderation + metadata directory snapshot
+  --backup-root <dir>      Output root for --full-archive tarballs (default: /var/backups/napplet-space)
+  --retain <N>             Number of daily full-state archives to retain (default: 14)
+  --no-quiesce             Skip root/PM2/systemd quiesce in --full-archive (for isolated tests)
+  --lock-file <path>       Deploy/backup flock path (default: /var/lock/napplet-space-deploy.lock)
   --state-dir <dir>        Service state directory (default: /var/lib/napplet-space)
   --studio-dir <dir>       Studio data directory (default: <state-dir>/studio, or /var/lib/napplet-studio/data on default host)
   --deploy-root <dir>      Deploy root for release/manifest metadata (default: /opt/napplet-space)
   --moderation-file <path> Moderation policy JSON path (default: <state-dir>/moderation/policy.json)
   --builder-cvm-db <path>  Builder CVM SQLite path (default: <state-dir>/builder-cvm/builder.sqlite)
-  --out-dir <dir>          Output directory for new backup (must not already exist)
-  --verify <backup-dir>    Verify SHA256SUMS, backup-manifest.json, and SQLite PRAGMA integrity_check
-  --restore <backup-dir>   Restore a verified backup into --target
-  --target <state-dir>     Destination state directory for --restore
-  --studio-target <dir>    Optional separate destination directory for Studio DBs during --restore
+  --out-dir <dir>          Output directory for hot SQLite backup (must not already exist)
+  --verify <path>          Verify SHA256SUMS + manifest + SQLite integrity (directory) or tar.gz archive checksum/manifest
+  --restore <path>         Restore a verified backup directory or full-state tar.gz archive into --target
+  --target <state-dir>     Destination directory for --restore
+  --studio-target <dir>    Optional separate destination directory for Studio DBs during directory --restore
   --dry-run                Preview restore actions without writing to disk
-  --force                  Allow --restore into a non-empty --target directory
+  --force                  Allow directory --restore into a non-empty --target directory
   --bun-bin <path>         Explicit Bun binary path (default: auto-detect)
   -h, --help               Show this help
 EOF
@@ -59,9 +79,29 @@ die() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --full-archive)
+      MODE="full-archive"
+      shift
+      ;;
     --backup)
       MODE="backup"
       shift
+      ;;
+    --backup-root)
+      BACKUP_ROOT="${2:?--backup-root requires a directory}"
+      shift 2
+      ;;
+    --retain)
+      RETAIN_COUNT="${2:?--retain requires a positive integer}"
+      shift 2
+      ;;
+    --no-quiesce)
+      NO_QUIESCE=1
+      shift
+      ;;
+    --lock-file)
+      LOCK_FILE="${2:?--lock-file requires a path}"
+      shift 2
       ;;
     --verify)
       MODE="verify"
@@ -285,7 +325,15 @@ validate_rel_path() {
 
 verify_backup() {
   local bdir=$1
-  [[ -d "$bdir" && ! -L "$bdir" ]] || die "Backup directory does not exist: $bdir"
+  if [[ -f "$bdir" && ! -L "$bdir" ]]; then
+    local backup_data_py="$SCRIPT_DIR/backup-data.py"
+    [[ -f "$backup_data_py" ]] || die "Missing scripts/backup-data.py required to verify archive: $bdir"
+    local verify_json
+    verify_json=$(python3 "$backup_data_py" verify --archive "$bdir")
+    printf 'Archive backup verified OK: %s (%s)\n' "$bdir" "$verify_json"
+    return 0
+  fi
+  [[ -d "$bdir" && ! -L "$bdir" ]] || die "Backup path does not exist: $bdir"
   [[ -f "$bdir/SHA256SUMS" && ! -L "$bdir/SHA256SUMS" ]] || die "Missing SHA256SUMS in $bdir"
   [[ -f "$bdir/backup-manifest.json" && ! -L "$bdir/backup-manifest.json" ]] || die "Missing backup-manifest.json in $bdir"
 
@@ -477,6 +525,7 @@ run_backup() {
   fi
   snapshot_db_if_present "builder-cvm" "$BUILDER_CVM_DB" "databases/builder-cvm/builder.sqlite"
   snapshot_db_if_present "cvm" "$STATE_DIR/cvm/boards.sqlite" "databases/cvm/boards.sqlite"
+  snapshot_db_if_present "cvm-dynamic" "$STATE_DIR/cvm/boards.sqlite.dynamic.sqlite" "databases/cvm/boards.sqlite.dynamic.sqlite"
 
   # Snapshot moderation policy JSON if present
   if [[ -e "$MODERATION_FILE" ]]; then
@@ -604,8 +653,220 @@ run_backup() {
   printf 'Backup created and verified: %s (engine=%s)\n' "$OUT_DIR" "$ACTIVE_ENGINE"
 }
 
+run_full_archive() {
+  [[ "$RETAIN_COUNT" =~ ^[1-9][0-9]*$ ]] || die "Invalid --retain value \"$RETAIN_COUNT\" (expected positive integer)."
+  [[ -d "$STATE_DIR" ]] || die "State directory does not exist: $STATE_DIR"
+  local backup_data_py="$SCRIPT_DIR/backup-data.py"
+  [[ -f "$backup_data_py" ]] || die "Missing $backup_data_py for full-state archive backup."
+
+  if [[ "$NO_QUIESCE" -eq 0 ]]; then
+    [[ $EUID -eq 0 ]] || die "Run full-state backup as root (or pass --no-quiesce for isolated archive tests)."
+    if command -v flock >/dev/null 2>&1; then
+      mkdir -p "$(dirname "$LOCK_FILE")"
+      exec 9>"$LOCK_FILE"
+      flock -n 9 || die "A deployment or backup is already running."
+    fi
+  fi
+
+  local pm2_bin="$DEPLOY_ROOT/tools/node_modules/pm2/bin/pm2"
+  if [[ "$NO_QUIESCE" -eq 0 ]]; then
+    [[ -f "$pm2_bin" ]] || die "PM2 installation not found at $pm2_bin."
+  fi
+
+  pm2_run_backup() {
+    runuser -u "$SERVICE_USER" -- env PM2_HOME="$STATE_DIR/pm2" node "$pm2_bin" "$@"
+  }
+
+  local release_path=""
+  if [[ -L "$DEPLOY_ROOT/current" || -d "$DEPLOY_ROOT/current" ]]; then
+    release_path=$(readlink -f "$DEPLOY_ROOT/current" 2>/dev/null || true)
+  elif [[ -L "$DEPLOY_ROOT/releases/services/current" || -d "$DEPLOY_ROOT/releases/services/current" ]]; then
+    release_path=$(readlink -f "$DEPLOY_ROOT/releases/services/current" 2>/dev/null || true)
+  fi
+  local release_name="unknown"
+  if [[ -n "$release_path" ]]; then
+    release_name=$(basename "$release_path")
+  fi
+
+  if [[ -z "$STUDIO_DIR" ]]; then
+    if [[ -d "$STATE_DIR/studio" ]]; then
+      STUDIO_DIR="$STATE_DIR/studio"
+    elif [[ "$STATE_DIR" == "/var/lib/napplet-space" && -d "/var/lib/napplet-studio/data" ]]; then
+      STUDIO_DIR="/var/lib/napplet-studio/data"
+    fi
+  fi
+
+  mkdir -p "$BACKUP_ROOT"
+  chmod 700 "$BACKUP_ROOT"
+  local work
+  work=$(mktemp -d "$BACKUP_ROOT/.snapshot-XXXXXXXX")
+  chmod 700 "$work"
+
+  local stopped=0
+  local cvm_systemd=0
+  local apps_to_stop=()
+
+  restart_quiesced() {
+    if [[ "${#apps_to_stop[@]}" -gt 0 ]]; then
+      pm2_run_backup restart "${apps_to_stop[@]}"
+    fi
+    if [[ "$cvm_systemd" -eq 1 ]]; then
+      systemctl start napplet-cvm.service
+    fi
+  }
+
+  recover_full_archive() {
+    local code=$?
+    trap - EXIT
+    if [[ "$stopped" -eq 1 ]]; then
+      restart_quiesced || code=1
+    fi
+    rm -rf "$work"
+    exit "$code"
+  }
+  trap recover_full_archive EXIT
+
+  if [[ "$NO_QUIESCE" -eq 0 ]]; then
+    if [[ -n "$release_path" && -f "$release_path/dynamic-backends-enabled" ]] || \
+      { command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet napplet-cvm.service 2>/dev/null; }; then
+      cvm_systemd=1
+    fi
+
+    local candidates=(napplet-relay napplet-blossom napplet-grasp napplet-indexer napplet-catalog napplet-web napplet-builder-cvm)
+    if [[ "$cvm_systemd" -ne 1 ]]; then
+      candidates+=(napplet-cvm)
+    fi
+
+    local pm2_jlist=""
+    pm2_jlist=$(pm2_run_backup jlist 2>/dev/null || printf '[]')
+    local active_names=""
+    active_names=$(python3 -c '
+import json, sys
+wanted = set(sys.argv[1:])
+try:
+    items = json.loads(sys.stdin.read() or "[]")
+except Exception:
+    items = []
+seen = []
+for item in items:
+    name = item.get("name")
+    status = (item.get("pm2_env") or {}).get("status")
+    if name in wanted and status != "stopped" and name not in seen:
+        seen.append(name)
+for name in seen:
+    print(name)
+' "${candidates[@]}" <<< "$pm2_jlist")
+    local app_name
+    while IFS= read -r app_name; do
+      [[ -n "$app_name" ]] || continue
+      apps_to_stop+=("$app_name")
+    done <<< "$active_names"
+
+    # Quiesce only this installation. Caddy and co-hosted sites keep running.
+    stopped=1
+    # Stop CVM first: drain bounded calls/builds and checkpoint boards.sqlite + boards.sqlite.dynamic.sqlite.
+    if [[ "$cvm_systemd" -eq 1 ]]; then
+      systemctl stop napplet-cvm.service
+    fi
+    if [[ "${#apps_to_stop[@]}" -gt 0 ]]; then
+      pm2_run_backup stop "${apps_to_stop[@]}"
+    fi
+    python3 "$backup_data_py" snapshot \
+      --state "$STATE_DIR" \
+      --shared "$DEPLOY_ROOT/shared" \
+      --destination "$work/snapshot" \
+      --release "$release_name"
+    restart_quiesced
+    stopped=0
+  else
+    python3 "$backup_data_py" snapshot \
+      --state "$STATE_DIR" \
+      --shared "$DEPLOY_ROOT/shared" \
+      --destination "$work/snapshot" \
+      --release "$release_name"
+  fi
+
+  # Normalize any live WAL SQLite DBs in the snapshot via hot snapshot (essential for --no-quiesce
+  # or any DB that still had a WAL sidecar) and verify integrity of every .sqlite DB before packing.
+  local snap_db rel_db live_db
+  while IFS= read -r snap_db; do
+    [[ -n "$snap_db" ]] || continue
+    rel_db="${snap_db#"$work/snapshot/state/"}"
+    live_db="$STATE_DIR/$rel_db"
+    if [[ "$NO_QUIESCE" -eq 1 || -f "${snap_db}-wal" || -f "${snap_db}-shm" ]]; then
+      if [[ -f "$live_db" ]]; then
+        sqlite_snapshot "$live_db" "$snap_db"
+      fi
+      rm -f "${snap_db}-wal" "${snap_db}-shm"
+    fi
+    sqlite_integrity_check "$snap_db"
+  done < <(find "$work/snapshot/state" -type f -name '*.sqlite' | LC_ALL=C sort)
+
+  # Hot-snapshot Hosted Studio SQLite databases (never copying vault.key or cvm.key).
+  if [[ -n "$STUDIO_DIR" && -d "$STUDIO_DIR" ]]; then
+    if [[ -f "$STUDIO_DIR/requests.sqlite" && ! -L "$STUDIO_DIR/requests.sqlite" ]]; then
+      sqlite_snapshot "$STUDIO_DIR/requests.sqlite" "$work/snapshot/state/studio/requests.sqlite"
+      sqlite_integrity_check "$work/snapshot/state/studio/requests.sqlite"
+    fi
+    if [[ -f "$STUDIO_DIR/studio.sqlite" && ! -L "$STUDIO_DIR/studio.sqlite" ]]; then
+      sqlite_snapshot "$STUDIO_DIR/studio.sqlite" "$work/snapshot/state/studio/studio.sqlite"
+      sqlite_integrity_check "$work/snapshot/state/studio/studio.sqlite"
+    fi
+    if [[ -d "$STUDIO_DIR/owners" ]]; then
+      local owner_db owner_dir owner_name
+      while IFS= read -r owner_db; do
+        [[ -n "$owner_db" ]] || continue
+        owner_dir=$(dirname "$owner_db")
+        owner_name=$(basename "$owner_dir")
+        if [[ "$owner_name" =~ ^[A-Za-z0-9._-]+$ ]]; then
+          sqlite_snapshot "$owner_db" "$work/snapshot/state/studio/owners/$owner_name/studio.sqlite"
+          sqlite_integrity_check "$work/snapshot/state/studio/owners/$owner_name/studio.sqlite"
+        fi
+      done < <(find "$STUDIO_DIR/owners" -mindepth 2 -maxdepth 2 -name 'studio.sqlite' -type f 2>/dev/null | LC_ALL=C sort)
+    fi
+  fi
+
+  local name
+  name="napplet-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+  if [[ -e "$BACKUP_ROOT/$name" ]]; then
+    sleep 1
+    name="napplet-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+  fi
+  python3 "$backup_data_py" pack --snapshot "$work/snapshot" --archive "$work/$name"
+  python3 "$backup_data_py" verify --archive "$work/$name" >/dev/null
+  mv "$work/$name" "$work/$name.sha256" "$BACKUP_ROOT/"
+
+  # Retain N newest verified daily archives; incomplete staging directories never count.
+  python3 - "$BACKUP_ROOT" "$RETAIN_COUNT" <<'PY'
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+retain = int(sys.argv[2])
+for archive in sorted(root.glob('napplet-????????T??????Z.tar.gz'), reverse=True)[retain:]:
+    archive.unlink()
+    archive.with_name(archive.name + '.sha256').unlink(missing_ok=True)
+PY
+
+  rm -rf "$work"
+  trap - EXIT
+  printf 'Verified backup: %s/%s\n' "$BACKUP_ROOT" "$name"
+}
+
 run_restore() {
   [[ -n "$TARGET_DIR" ]] || die "--restore requires --target <state-dir>"
+  if [[ -f "$RESTORE_DIR" && ! -L "$RESTORE_DIR" ]]; then
+    local backup_data_py="$SCRIPT_DIR/backup-data.py"
+    [[ -f "$backup_data_py" ]] || die "Missing $backup_data_py required to restore archive: $RESTORE_DIR"
+    python3 "$backup_data_py" verify --archive "$RESTORE_DIR" >/dev/null
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      printf '[dry-run] Would restore full-state archive %s -> %s\n' "$RESTORE_DIR" "$TARGET_DIR"
+      return 0
+    fi
+    python3 "$backup_data_py" restore --archive "$RESTORE_DIR" --destination "$TARGET_DIR"
+    printf 'Restored and verified full-state archive %s -> %s\n' "$RESTORE_DIR" "$TARGET_DIR"
+    return 0
+  fi
   if [[ -z "$STUDIO_TARGET" ]]; then
     STUDIO_TARGET="$TARGET_DIR/studio"
   fi
@@ -705,6 +966,7 @@ run_restore() {
 
 case "$MODE" in
   backup) run_backup ;;
+  full-archive) run_full_archive ;;
   verify) verify_backup "$VERIFY_DIR" ;;
   restore) run_restore ;;
   *) die "Unknown mode: $MODE" ;;

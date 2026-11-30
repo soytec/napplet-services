@@ -17,7 +17,16 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { mergeSharedHostCaddyfile, renderCaddyfile } from '../../scripts/deploy-caddy';
+import {
+  detectExistingRelayDomain,
+  mergeSharedHostCaddyfile,
+  renderCaddyfile,
+} from '../../scripts/deploy-caddy';
+import {
+  buildStudioSoyliBundle,
+  restoreStudioConfig,
+  updateStudioConfigSoyli,
+} from '../../scripts/build-studio-soyli';
 import { hasBunDebugHtmlLeak, runDeploySmoke } from '../../scripts/deploy-smoke';
 import { startCatalogApiServer } from '../../services/catalog-api/server';
 
@@ -90,17 +99,23 @@ describe('shell syntax and static monolith-cleanup checks', () => {
     const removedMonolithRelics = [
       'scripts/index-env.sh',
       'scripts/shared-caddy.ts',
+      'scripts/backup-install.sh',
+      'packages/nostr/discovery-relays.json',
+      'packages/multiplayer',
+    ];
+    const portedCutoverScripts = [
       'scripts/legacy-images.sh',
+      'scripts/build-studio-soyli.ts',
       'scripts/backend-sandbox-install.sh',
       'scripts/backend-workers.ts',
       'scripts/backend-preflight.ts',
       'scripts/backend-service.sh',
       'scripts/turn-setup.sh',
-      'scripts/backup-install.sh',
       'scripts/backup-data.py',
-      'packages/nostr/discovery-relays.json',
-      'packages/multiplayer',
     ];
+    for (const rel of portedCutoverScripts) {
+      expect(existsSync(join(REPO_ROOT, rel)), `missing required cutover helper: ${rel}`).toBe(true);
+    }
 
     for (const scriptRel of targetScripts) {
       const content = readFileSync(join(REPO_ROOT, scriptRel), 'utf8');
@@ -416,6 +431,19 @@ describe('scripts/backup.sh round-trip (WAL SQLite + verify + restore safety)', 
             rel: 'builder-cvm/builder.sqlite',
             table: 'sessions',
             rows: [[1, 'cvm-session-1']] as Array<[number, string]>,
+          },
+          {
+            rel: 'cvm/boards.sqlite',
+            table: 'boards',
+            rows: [[1, 'main-board']] as Array<[number, string]>,
+          },
+          {
+            rel: 'cvm/boards.sqlite.dynamic.sqlite',
+            table: 'dynamic_state',
+            rows: [
+              [1, 'app-handler-alpha'],
+              [2, 'app-handler-beta'],
+            ] as Array<[number, string]>,
           },
         ];
 
@@ -840,6 +868,7 @@ exit 0
       SPACE_INDEX_DIR: '/var/lib/napplet-space/index',
       SPACE_INDEX_RELAYS: 'ws://127.0.0.1:19347/relay,wss://relay.primal.net',
       SPACE_INDEX_HINTS: 'wss://relay.napplet.soy,wss://relay.primal.net',
+      SPACE_INDEX_LOCAL_BLOSSOM: 'http://127.0.0.1:19348',
       SPACE_COMMUNITY_DIR: '/var/lib/napplet-space/community',
       SPACE_CVM_KEY_PATH: '/var/lib/napplet-space/cvm/identity',
       SPACE_CVM_DATA_PATH: '/var/lib/napplet-space/cvm/boards.sqlite',
@@ -847,6 +876,11 @@ exit 0
       SPACE_CVM_PUBLIC_RELAYS: 'wss://relay.napplet.soy',
       SPACE_CVM_ANNOUNCE: '1',
       SPACE_CVM_PUBKEY: 'a'.repeat(64),
+      SPACE_TURN_URLS: 'turn:napplet.soy:3478?transport=udp,turn:napplet.soy:3478?transport=tcp',
+      SPACE_TURN_SECRET_PATH: '/var/lib/napplet-space/cvm/turn-secret',
+      SPACE_DYNAMIC_ENABLED: '1',
+      SPACE_DYNAMIC_CREATORS: 'c'.repeat(64),
+      SPACE_DYNAMIC_SOURCE_ORIGINS: 'https://git.napplet.soy',
       SPACE_ADMIN_PUBKEYS: 'b'.repeat(64),
       BUILDER_CVM_RELAYS: 'ws://127.0.0.1:19351',
     };
@@ -898,6 +932,28 @@ exit 0
     );
     expect(loaded['infra/indexer.ecosystem.config.cjs'].env.SPACE_INDEX_RELAYS).toContain(
       'ws://127.0.0.1:19347/relay',
+    );
+    expect(loaded['infra/indexer.ecosystem.config.cjs'].env.SPACE_INDEX_LOCAL_BLOSSOM).toBe(
+      'http://127.0.0.1:19348',
+    );
+    expect(loaded['infra/catalog.ecosystem.config.cjs'].env.SPACE_DYNAMIC_ENABLED).toBe('1');
+    expect(loaded['infra/catalog.ecosystem.config.cjs'].env.SPACE_DYNAMIC_CREATORS).toBe(
+      'c'.repeat(64),
+    );
+    expect(loaded['infra/catalog.ecosystem.config.cjs'].env.SPACE_DYNAMIC_SOURCE_ORIGINS).toBe(
+      'https://git.napplet.soy',
+    );
+    expect(loaded['infra/catalog.ecosystem.config.cjs'].env.SPACE_INDEX_LOCAL_BLOSSOM).toBe(
+      'http://127.0.0.1:19348',
+    );
+    expect(loaded['infra/catalog.ecosystem.config.cjs'].env.SPACE_ARTIFACT_DIR).toBe(
+      join(REPO_ROOT, 'packages/backend/data/artifacts'),
+    );
+    expect(loaded['infra/cvm.ecosystem.config.cjs'].env.SPACE_MODERATION_FILE).toBe(
+      '/var/lib/napplet-space/moderation/policy.json',
+    );
+    expect(loaded['infra/cvm.ecosystem.config.cjs'].env.SPACE_TURN_URLS).toContain(
+      'turn:napplet.soy:3478',
     );
   });
 });
@@ -1252,6 +1308,821 @@ describe('scripts/deploy-remote.sh --sync-cli-downloads', () => {
       swapSha256Filename = false;
     } finally {
       releaseServer.stop(true);
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('production cutover compatibility (Blockers #1–#6)', () => {
+  test('Blocker #1: legacy-images.sh matches prebuilt prod libvips hash, pins node-gyp + node-addon-api, and is wired in deploy-remote.sh for legacy-x64', () => {
+    const legacyScript = readFileSync(join(REPO_ROOT, 'scripts/legacy-images.sh'));
+    expect(sha256Hex(legacyScript).slice(0, 12)).toBe('3351d8b9fdd3');
+
+    const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')) as {
+      devDependencies: Record<string, string>;
+    };
+    expect(pkg.devDependencies['node-addon-api']).toBe('8.9.2');
+    expect(pkg.devDependencies['node-gyp']).toBe('12.4.0');
+
+    const deploySh = readFileSync(join(REPO_ROOT, 'scripts/deploy-remote.sh'), 'utf8');
+    const legacyCallIdx = deploySh.indexOf('bash scripts/legacy-images.sh "$1" "$4"');
+    const catalogTestIdx = deploySh.indexOf('"$2" run test:catalog');
+    expect(legacyCallIdx).toBeGreaterThan(-1);
+    expect(catalogTestIdx).toBeGreaterThan(legacyCallIdx);
+    expect(deploySh).toContain('"$DEPLOY_ROOT/tools/legacy-images"');
+    expect(deploySh).toContain('libglib2.0-dev');
+  });
+
+  test('Blocker #2: build-studio-soyli.ts produces readable Bun bundle (passes --version/new/check & reuses cleanly) and atomically updates/restores studio.json preserving perms and secrets', async () => {
+    const work = mkdtempSync(join(tmpdir(), 'napplet-studio-soyli-test-'));
+    try {
+      // 1. Minimal realistic soyLI fixture exercising #src/* imports, .ts?raw plugin, preview/bundle.ts, and ws require(import.meta.url)
+      const mockSoyliSrc = join(work, 'soyli-src');
+      mkdirSync(join(mockSoyliSrc, 'src/preview'), { recursive: true });
+      writeFileSync(
+        join(mockSoyliSrc, 'package.json'),
+        JSON.stringify({
+          name: 'mock-soyli',
+          type: 'module',
+          imports: { '#src/*': './src/*' },
+        }),
+      );
+      writeFileSync(join(mockSoyliSrc, 'src/helper.ts'), 'export const rawMarker = "CREATOR_RAW_OK";\n');
+      writeFileSync(
+        join(mockSoyliSrc, 'src/preview/bundle.ts'),
+        'console.log(JSON.stringify({ client: "/*client*/", html: "<html></html>" }));\n',
+      );
+      writeFileSync(
+        join(mockSoyliSrc, 'src/index.ts'),
+        `
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import helperSource from '#src/helper.ts?raw';
+
+declare const NAPPLET_CLI_VERSION: string;
+declare const NAPPLET_PREVIEW_ASSETS: { client: string; html: string };
+
+// Exercise the exact runtime ws lookup used by preview-relay.ts
+const require = createRequire(import.meta.url);
+const wsEntry = join(dirname(require.resolve('ws/package.json')), 'index.js');
+const wsMod = require(wsEntry);
+if (typeof wsMod.WebSocket !== 'function') throw new Error('ws WebSocket missing');
+if (!helperSource.includes('CREATOR_RAW_OK')) throw new Error('raw creator source missing');
+if (!NAPPLET_PREVIEW_ASSETS?.html?.includes('<html>')) throw new Error('preview assets missing');
+
+const args = process.argv.slice(2);
+if (args[0] === '--version') {
+  console.log('soyli ' + NAPPLET_CLI_VERSION);
+} else if (args[0] === 'new') {
+  const name = args[1] || 'workspace';
+  mkdirSync(name, { recursive: true });
+  writeFileSync(join(name, 'napplet.json'), JSON.stringify({ name, entry: 'dist/index.html' }));
+  console.log('Created ' + name);
+} else if (args[0] === 'check') {
+  if (!existsSync('dist/index.html')) {
+    console.log(JSON.stringify({ error: { code: 'ARTIFACT_MISSING', message: 'Build first.' } }));
+    process.exit(1);
+  }
+  console.log(JSON.stringify({ status: 'checked' }));
+} else {
+  console.error('Unknown command: ' + args.join(' '));
+  process.exit(2);
+}
+`,
+      );
+      // Pre-create empty node_modules so fixture reuses sourceDir read-only without network install
+      mkdirSync(join(mockSoyliSrc, 'node_modules'), { recursive: true });
+
+      const outDir = join(work, 'tools/soyli/0.36.0');
+      const first = await buildStudioSoyliBundle({
+        outDir,
+        version: '0.36.0',
+        sourceDir: mockSoyliSrc,
+        smoke: true,
+      });
+      expect(first.skipped).toBe(false);
+      expect(existsSync(join(outDir, 'soyli.js'))).toBe(true);
+      expect(existsSync(join(outDir, 'node_modules/ws/index.js'))).toBe(true);
+      expect(existsSync(join(outDir, '.ready'))).toBe(true);
+      expect(lstatSync(outDir).mode & 0o777).toBe(0o755);
+      expect(lstatSync(join(outDir, 'soyli.js')).mode & 0o777).toBe(0o644);
+
+      // Idempotent second call must reuse existing verified bundle
+      const second = await buildStudioSoyliBundle({
+        outDir,
+        version: '0.36.0',
+        sourceDir: mockSoyliSrc,
+        smoke: true,
+      });
+      expect(second.skipped).toBe(true);
+      expect(second.manifest.sha256).toBe(first.manifest.sha256);
+
+      // 2. Atomic studio.json update preserves permissions (0640) and every existing field/secret
+      const studioConfigPath = join(work, 'studio.json');
+      const studioBackupPath = join(work, 'shared/studio.json.previous');
+      const originalConfig = {
+        origin: 'https://napplet.soy',
+        port: 19352,
+        directory: '/var/lib/napplet-studio/data',
+        libraryRoot: '/opt/napplet-space/library',
+        soyli: [
+          '/opt/napplet-space/current/bin/bun',
+          '--no-env-file',
+          '/opt/napplet-space/current/apps/cli/src/index.ts',
+        ],
+        image: 'sha256:' + 'e'.repeat(64),
+        profile: 'legacy-x64',
+        relays: ['wss://relay.napplet.soy'],
+        controlRelay: 'ws://127.0.0.1:19351',
+        admitted: ['*'],
+        networkPolicy: 'public-https-only',
+      };
+      writeFileSync(studioConfigPath, JSON.stringify(originalConfig, null, 2) + '\n', { mode: 0o640 });
+      chmodSync(studioConfigPath, 0o640);
+
+      const nextSoyli = [
+        '/opt/napplet-space/current/bin/bun',
+        '--no-env-file',
+        '/opt/napplet-space/tools/soyli/0.36.0/soyli.js',
+      ];
+      const upd = updateStudioConfigSoyli({
+        configPath: studioConfigPath,
+        soyliCommand: nextSoyli,
+        backupPath: studioBackupPath,
+      });
+      expect(upd.changed).toBe(true);
+      expect(lstatSync(studioConfigPath).mode & 0o777).toBe(0o640);
+      expect(lstatSync(studioBackupPath).mode & 0o777).toBe(0o600);
+
+      const updatedParsed = JSON.parse(readFileSync(studioConfigPath, 'utf8'));
+      expect(updatedParsed.soyli).toEqual(nextSoyli);
+      // Every non-soyli field must be 100% preserved
+      const { soyli: _oldS, ...restOrig } = originalConfig;
+      const { soyli: _newS, ...restUpd } = updatedParsed;
+      expect(restUpd).toEqual(restOrig);
+
+      // Symlinked studio.json MUST be refused
+      const linkPath = join(work, 'studio-link.json');
+      symlinkSync(studioConfigPath, linkPath);
+      expect(() =>
+        updateStudioConfigSoyli({ configPath: linkPath, soyliCommand: nextSoyli }),
+      ).toThrow(/symlink/i);
+
+      // Direct restoreStudioConfig restores original command & preserves 0640 mode
+      restoreStudioConfig({ configPath: studioConfigPath, backupPath: studioBackupPath });
+      expect(JSON.parse(readFileSync(studioConfigPath, 'utf8'))).toEqual(originalConfig);
+      expect(lstatSync(studioConfigPath).mode & 0o777).toBe(0o640);
+
+      // 3. rollback.sh --studio-config restores studio.json from shared/studio.json.previous
+      updateStudioConfigSoyli({
+        configPath: studioConfigPath,
+        soyliCommand: nextSoyli,
+        backupPath: studioBackupPath,
+      });
+      const root = join(work, 'deploy-root');
+      const svcR1 = join(root, 'releases/services/rel-1');
+      const svcR2 = join(root, 'releases/services/rel-2');
+      mkdirSync(svcR1, { recursive: true });
+      mkdirSync(svcR2, { recursive: true });
+      mkdirSync(join(root, 'shared'), { recursive: true });
+      symlinkSync(svcR2, join(root, 'releases/services/current'));
+      symlinkSync(svcR1, join(root, 'releases/services/previous'));
+      symlinkSync(join(root, 'releases/services/current'), join(root, 'current'));
+      writeFileSync(
+        join(root, 'shared/studio.json.previous'),
+        readFileSync(studioBackupPath, 'utf8'),
+        { mode: 0o600 },
+      );
+
+      const rbRes = await runCmd([
+        'bash',
+        'scripts/rollback.sh',
+        '--root',
+        root,
+        '--component',
+        'services',
+        '--studio-config',
+        studioConfigPath,
+        '--skip-service-reload',
+      ]);
+      expect(rbRes.code, rbRes.stderr).toBe(0);
+      expect(JSON.parse(readFileSync(studioConfigPath, 'utf8')).soyli).toEqual(
+        originalConfig.soyli,
+      );
+      expect(lstatSync(studioConfigPath).mode & 0o777).toBe(0o640);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  test('Blocker #3: backend-workers.ts builds all 4 workers, backend-service.sh preserves shared/cvm.env, and rollback.sh enforces strict systemd vs PM2 CVM exclusivity', async () => {
+    const work = mkdtempSync(join(tmpdir(), 'napplet-cvm-compat-test-'));
+    try {
+      // 1. Build dynamic backend workers via real CLI entrypoint (as deploy-remote.sh invokes it)
+      const workersDir = join(work, 'workers');
+      const bwRes = await runCmd(['bun', 'scripts/backend-workers.ts', workersDir]);
+      expect(bwRes.code, bwRes.stderr).toBe(0);
+      for (const name of ['worker.js', 'source-worker.js', 'sandbox-probe.js', 'source-http.js']) {
+        expect(existsSync(join(workersDir, name)), `missing built worker ${name}`).toBe(true);
+      }
+
+      // 2. Test backend-service.sh preserves existing shared/cvm.env (SPACE_TURN_*, SPACE_MODERATION_FILE, SPACE_DYNAMIC_*, SPACE_CVM_*)
+      const deployRoot = join(work, 'deploy');
+      const stateDir = join(work, 'state');
+      const rel1 = join(deployRoot, 'releases/services/rel-1');
+      const rel2 = join(deployRoot, 'releases/services/rel-2');
+      mkdirSync(join(rel1, 'bin'), { recursive: true });
+      mkdirSync(join(rel2, 'bin'), { recursive: true });
+      mkdirSync(join(deployRoot, 'shared'), { recursive: true });
+      mkdirSync(join(stateDir, 'cvm'), { recursive: true });
+
+      const fakeBun = join(rel2, 'bin/bun');
+      writeFileSync(fakeBun, '#!/usr/bin/env bash\nexit 0\n');
+      chmodSync(fakeBun, 0o755);
+
+      const cvmEnvPath = join(deployRoot, 'shared/cvm.env');
+      writeFileSync(
+        cvmEnvPath,
+        [
+          'SPACE_CVM_KEY_PATH="/var/lib/napplet-space/cvm/identity"',
+          'SPACE_CVM_DATA_PATH="/var/lib/napplet-space/cvm/boards.sqlite"',
+          'SPACE_CVM_RELAYS="ws://127.0.0.1:19351"',
+          'SPACE_CVM_PUBLIC_RELAYS="wss://relay.napplet.soy"',
+          'SPACE_CVM_ANNOUNCE="1"',
+          'SPACE_CVM_MAX_PEERS="12"',
+          'SPACE_TURN_URLS="turn:napplet.soy:3478?transport=udp,turn:napplet.soy:3478?transport=tcp"',
+          'SPACE_TURN_SECRET_PATH="/var/lib/napplet-space/cvm/turn-secret"',
+          'SPACE_TURN_RELAY_ONLY="1"',
+          'SPACE_DYNAMIC_ENABLED="1"',
+          `SPACE_DYNAMIC_CREATORS="${'a'.repeat(64)}"`,
+          'SPACE_DYNAMIC_SOURCE_ORIGINS="https://git.napplet.soy"',
+          'SPACE_DYNAMIC_BUNDLE_DIR="/opt/napplet-space/releases/old/bin/backend-workers"',
+          'SPACE_MODERATION_FILE="/var/lib/napplet-space/moderation/policy.json"',
+        ].join('\n') + '\n',
+        { mode: 0o600 },
+      );
+
+      const unitFile = join(work, 'napplet-cvm.service');
+      const svcRes = await runCmd(
+        ['bash', 'scripts/backend-service.sh', rel2, fakeBun, deployRoot, stateDir, 'napplet'],
+        {
+          env: {
+            NAPPLET_SKIP_SYSTEMCTL: '1',
+            NAPPLET_CVM_SERVICE_FILE: unitFile,
+            // Intentionally leave SPACE_TURN_* unset in process env to prove existing cvm.env is preserved!
+            SPACE_TURN_URLS: '',
+            SPACE_TURN_SECRET_PATH: '',
+            SPACE_TURN_RELAY_ONLY: '',
+            SPACE_MODERATION_FILE: '',
+            SPACE_DYNAMIC_CREATORS: '',
+            SPACE_DYNAMIC_SOURCE_ORIGINS: '',
+          },
+        },
+      );
+      expect(svcRes.code, svcRes.stderr).toBe(0);
+      expect(existsSync(join(deployRoot, 'shared/cvm.env.previous'))).toBe(true);
+      const updatedCvmEnv = readFileSync(cvmEnvPath, 'utf8');
+      expect(updatedCvmEnv).toContain(
+        'SPACE_TURN_URLS="turn:napplet.soy:3478?transport=udp,turn:napplet.soy:3478?transport=tcp"',
+      );
+      expect(updatedCvmEnv).toContain('SPACE_TURN_SECRET_PATH="/var/lib/napplet-space/cvm/turn-secret"');
+      expect(updatedCvmEnv).toContain('SPACE_TURN_RELAY_ONLY="1"');
+      expect(updatedCvmEnv).toContain('SPACE_MODERATION_FILE="/var/lib/napplet-space/moderation/policy.json"');
+      expect(updatedCvmEnv).toContain(`SPACE_DYNAMIC_CREATORS="${'a'.repeat(64)}"`);
+      expect(updatedCvmEnv).toContain('SPACE_DYNAMIC_SOURCE_ORIGINS="https://git.napplet.soy"');
+      expect(updatedCvmEnv).toContain(`SPACE_DYNAMIC_BUNDLE_DIR="${rel2}/bin/backend-workers"`);
+      expect(lstatSync(cvmEnvPath).mode & 0o777).toBe(0o600);
+
+      const unitText = readFileSync(unitFile, 'utf8');
+      expect(unitText).toContain(`WorkingDirectory=${rel2}`);
+      expect(unitText).toContain(`EnvironmentFile=${cvmEnvPath}`);
+      expect(unitText).toContain(`ExecStart=${fakeBun} --no-env-file ${rel2}/apps/cvm/src/index.ts`);
+      expect(unitText).toContain('Delegate=cpu memory pids');
+
+      // 3. Test rollback.sh Phase 5 strict exclusivity between systemd napplet-cvm.service and PM2 napplet-cvm
+      //    PLUS verify Blocker #4 env passthrough to napplet-catalog & napplet-indexer on rollback!
+      const fakeBin = join(work, 'fake-bin');
+      mkdirSync(fakeBin, { recursive: true });
+      const pm2Log = join(work, 'pm2.log');
+      const systemctlLog = join(work, 'systemctl.log');
+
+      // Fake PM2 entrypoint + fake node wrapper in $DEPLOY_ROOT/bin/node recording argv & key env vars
+      mkdirSync(join(deployRoot, 'bin'), { recursive: true });
+      mkdirSync(join(deployRoot, 'tools/node_modules/pm2/bin'), { recursive: true });
+      writeFileSync(join(deployRoot, 'tools/node_modules/pm2/bin/pm2'), '# fake pm2\n');
+      writeFileSync(
+        join(deployRoot, 'bin/node'),
+        `#!/usr/bin/env bash
+printf 'ARGS=%s | CAT_DYN=%s | CAT_CREATORS=%s | CAT_ORIGINS=%s | CAT_BLOSSOM=%s | CAT_ART=%s | IDX_BLOSSOM=%s | CVM_TURN=%s | CVM_MOD=%s\\n' \\
+  "$*" "\${SPACE_DYNAMIC_ENABLED:-}" "\${SPACE_DYNAMIC_CREATORS:-}" "\${SPACE_DYNAMIC_SOURCE_ORIGINS:-}" \\
+  "\${SPACE_INDEX_LOCAL_BLOSSOM:-}" "\${SPACE_ARTIFACT_DIR:-}" "\${SPACE_INDEX_LOCAL_BLOSSOM:-}" \\
+  "\${SPACE_TURN_URLS:-}" "\${SPACE_MODERATION_FILE:-}" >> "${pm2Log}"
+exit 0
+`,
+      );
+      chmodSync(join(deployRoot, 'bin/node'), 0o755);
+      writeFileSync(
+        join(fakeBin, 'systemctl'),
+        `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "${systemctlLog}"
+exit 0
+`,
+      );
+      chmodSync(join(fakeBin, 'systemctl'), 0o755);
+
+      // Set up release fixtures with infra files + scripts/backend-service.sh
+      for (const rel of [rel1, rel2]) {
+        mkdirSync(join(rel, 'infra'), { recursive: true });
+        mkdirSync(join(rel, 'scripts'), { recursive: true });
+        writeFileSync(join(rel, 'bin/bun'), '#!/usr/bin/env bash\nexit 0\n');
+        chmodSync(join(rel, 'bin/bun'), 0o755);
+        writeFileSync(join(rel, 'infra/catalog.ecosystem.config.cjs'), 'module.exports={apps:[]};\n');
+        writeFileSync(join(rel, 'infra/indexer.ecosystem.config.cjs'), 'module.exports={apps:[]};\n');
+        writeFileSync(join(rel, 'infra/cvm.ecosystem.config.cjs'), 'module.exports={apps:[]};\n');
+        writeFileSync(
+          join(rel, 'scripts/backend-service.sh'),
+          readFileSync(join(REPO_ROOT, 'scripts/backend-service.sh'), 'utf8'),
+        );
+        chmodSync(join(rel, 'scripts/backend-service.sh'), 0o755);
+      }
+      writeFileSync(join(rel1, 'dynamic-backends-enabled'), '');
+      symlinkSync(rel2, join(deployRoot, 'releases/services/current'));
+      symlinkSync(rel1, join(deployRoot, 'releases/services/previous'));
+      symlinkSync(join(deployRoot, 'releases/services/current'), join(deployRoot, 'current'));
+
+      writeFileSync(
+        join(deployRoot, 'shared/runtime.env'),
+        [
+          'SPACE_DOMAIN=napplet.soy',
+          'SPACE_RELAY_DOMAIN=relay.napplet.soy',
+          'SPACE_INDEX_LOCAL_BLOSSOM=http://127.0.0.1:19348',
+          'SPACE_ARTIFACT_DIR=/opt/custom/artifacts',
+          'SPACE_CVM_RELAYS=ws://127.0.0.1:19351',
+          'SPACE_DYNAMIC_ENABLED=1',
+          `SPACE_DYNAMIC_CREATORS=${'a'.repeat(64)}`,
+          'SPACE_DYNAMIC_SOURCE_ORIGINS=https://git.napplet.soy',
+        ].join('\n') + '\n',
+      );
+
+      // Case A: Systemd CVM active -> MUST delete PM2 napplet-cvm, NEVER start PM2 napplet-cvm, AND update systemd unit
+      const rbSystemd = await runCmd(
+        [
+          'bash',
+          'scripts/rollback.sh',
+          '--root',
+          deployRoot,
+          '--state-dir',
+          stateDir,
+          '--component',
+          'services',
+          '--cvm-service-file',
+          unitFile,
+          '--skip-smoke',
+        ],
+        {
+          env: {
+            PATH: `${fakeBin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+            NAPPLET_SKIP_SYSTEMCTL: '1',
+          },
+        },
+      );
+      expect(rbSystemd.code, rbSystemd.stderr).toBe(0);
+      const pm2CallsA = readFileSync(pm2Log, 'utf8');
+      expect(pm2CallsA).toContain('delete napplet-cvm');
+      expect(pm2CallsA).not.toContain('cvm.ecosystem.config.cjs');
+      expect(pm2CallsA).toContain('catalog.ecosystem.config.cjs');
+      expect(pm2CallsA).toContain('CAT_DYN=1');
+      expect(pm2CallsA).toContain(`CAT_CREATORS=${'a'.repeat(64)}`);
+      expect(pm2CallsA).toContain('CAT_ORIGINS=https://git.napplet.soy');
+      expect(pm2CallsA).toContain('CAT_BLOSSOM=http://127.0.0.1:19348');
+      expect(pm2CallsA).toContain('CAT_ART=/opt/custom/artifacts');
+      expect(pm2CallsA).toContain('IDX_BLOSSOM=http://127.0.0.1:19348');
+      expect(readFileSync(unitFile, 'utf8')).toContain(`WorkingDirectory=${realpathSync(rel1)}`);
+
+      // Case B: PM2-only CVM (no dynamic-backends-enabled, no systemd unit, SPACE_DYNAMIC_ENABLED=0) -> MUST start PM2 napplet-cvm with TURN & moderation env
+      writeFileSync(pm2Log, '');
+      rmSync(unitFile, { force: true });
+      rmSync(cvmEnvPath, { force: true });
+      rmSync(join(rel1, 'dynamic-backends-enabled'), { force: true });
+      writeFileSync(
+        join(deployRoot, 'shared/runtime.env'),
+        [
+          'SPACE_DOMAIN=napplet.soy',
+          'SPACE_CVM_RELAYS=ws://127.0.0.1:19351',
+          'SPACE_DYNAMIC_ENABLED=0',
+          'SPACE_TURN_URLS=turn:napplet.soy:3478?transport=udp',
+          'SPACE_MODERATION_FILE=/var/lib/napplet-space/moderation/policy.json',
+        ].join('\n') + '\n',
+      );
+      const rbPm2 = await runCmd(
+        [
+          'bash',
+          'scripts/rollback.sh',
+          '--root',
+          deployRoot,
+          '--state-dir',
+          stateDir,
+          '--component',
+          'services',
+          '--to',
+          'rel-2',
+          '--cvm-service-file',
+          unitFile,
+          '--skip-smoke',
+        ],
+        {
+          env: {
+            PATH: `${fakeBin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+            NAPPLET_SKIP_SYSTEMCTL: '1',
+          },
+        },
+      );
+      expect(rbPm2.code, rbPm2.stderr).toBe(0);
+      const pm2CallsB = readFileSync(pm2Log, 'utf8');
+      expect(pm2CallsB).toContain('cvm.ecosystem.config.cjs');
+      expect(pm2CallsB).toContain('CVM_TURN=turn:napplet.soy:3478?transport=udp');
+      expect(pm2CallsB).toContain('CVM_MOD=/var/lib/napplet-space/moderation/policy.json');
+      expect(existsSync(unitFile)).toBe(false);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  test('Blockers #4 & #5: deploy-remote.sh loads shared/admin-pubkeys fallback, passes dynamic/blossom/artifact/TURN env, and guards relay.<domain> against silent drop', async () => {
+    const work = mkdtempSync(join(tmpdir(), 'napplet-config-guards-test-'));
+    try {
+      // 1. Unit tests for scripts/deploy-caddy.ts detectExistingRelayDomain
+      const prodLikeCaddy = renderCaddyfile({
+        mode: 'shared',
+        site: 'napplet.soy',
+        blossom: 'blossom.napplet.soy',
+        grasp: 'git.napplet.soy',
+        relay: 'relay.napplet.soy',
+      });
+      expect(
+        detectExistingRelayDomain(prodLikeCaddy, {
+          site: 'napplet.soy',
+          blossom: 'blossom.napplet.soy',
+          grasp: 'git.napplet.soy',
+        }),
+      ).toBe('relay.napplet.soy');
+
+      const noRelayCaddy = renderCaddyfile({
+        mode: 'shared',
+        site: 'napplet.soy',
+        blossom: 'blossom.napplet.soy',
+        grasp: 'git.napplet.soy',
+      });
+      expect(
+        detectExistingRelayDomain(noRelayCaddy, {
+          site: 'napplet.soy',
+          blossom: 'blossom.napplet.soy',
+          grasp: 'git.napplet.soy',
+        }),
+      ).toBeNull();
+
+      const ambiguousCaddy = `${prodLikeCaddy}\nrelay2.napplet.soy {\n\treverse_proxy 127.0.0.1:19347\n}\n`;
+      expect(() =>
+        detectExistingRelayDomain(ambiguousCaddy, {
+          site: 'napplet.soy',
+          blossom: 'blossom.napplet.soy',
+          grasp: 'git.napplet.soy',
+        }),
+      ).toThrow(/Multiple dedicated relay domains/);
+
+      // 2. End-to-end deploy-remote.sh --print-resolved-config tests (no root required)
+      const deployRoot = join(work, 'deploy');
+      const stateDir = join(work, 'state');
+      const caddyFrag = join(work, 'Caddyfile');
+      const cvmUnit = join(work, 'napplet-cvm.service');
+      mkdirSync(join(deployRoot, 'shared'), { recursive: true });
+
+      const adminHex = 'd'.repeat(64);
+      const creatorHex = 'e'.repeat(64);
+      writeFileSync(join(deployRoot, 'shared/admin-pubkeys'), `${adminHex}\n`, { mode: 0o600 });
+      writeFileSync(
+        join(deployRoot, 'shared/server.env'),
+        [
+          'SPACE_DYNAMIC_ENABLED=1',
+          `SPACE_DYNAMIC_CREATORS=${creatorHex}`,
+          'SPACE_DYNAMIC_SOURCE_ORIGINS=https://git.napplet.soy',
+          'SPACE_INDEX_LOCAL_BLOSSOM=http://127.0.0.1:19348',
+          'SPACE_ARTIFACT_DIR=/var/lib/napplet-space/index/artifacts',
+        ].join('\n') + '\n',
+        { mode: 0o600 },
+      );
+      writeFileSync(
+        join(deployRoot, 'shared/cvm.env'),
+        [
+          'SPACE_TURN_URLS="turn:napplet.soy:3478?transport=udp,turn:napplet.soy:3478?transport=tcp"',
+          'SPACE_TURN_SECRET_PATH="/var/lib/napplet-space/cvm/turn-secret"',
+          'SPACE_TURN_RELAY_ONLY="1"',
+          'SPACE_MODERATION_FILE="/var/lib/napplet-space/moderation/policy.json"',
+        ].join('\n') + '\n',
+        { mode: 0o600 },
+      );
+      writeFileSync(caddyFrag, prodLikeCaddy);
+      writeFileSync(cvmUnit, '[Unit]\nDescription=Napplet CVM\n');
+
+      // Case 1: --relay-domain omitted & --admin-pubkey omitted -> MUST auto-inherit relay.napplet.soy from Caddyfile AND load shared/admin-pubkeys!
+      const resCaddyInherit = await runCmd(
+        [
+          'bash',
+          'scripts/deploy-remote.sh',
+          '--root',
+          deployRoot,
+          '--state-dir',
+          stateDir,
+          '--domain',
+          'napplet.soy',
+          '--runtime-profile',
+          'legacy-x64',
+          '--print-resolved-config',
+        ],
+        {
+          env: {
+            NAPPLET_CADDY_FRAGMENT: caddyFrag,
+            NAPPLET_CVM_SERVICE_FILE: cvmUnit,
+          },
+        },
+      );
+      expect(resCaddyInherit.code, resCaddyInherit.stderr).toBe(0);
+      const cfg1 = JSON.parse(resCaddyInherit.stdout);
+      expect(cfg1.relayDomain).toBe('relay.napplet.soy');
+      expect(cfg1.relayDomainSource).toBe('caddyfile');
+      expect(cfg1.adminPubkeys).toBe(adminHex);
+      expect(cfg1.cvmUseSystemd).toBe(true);
+      expect(cfg1.dynamicEnabled).toBe('1');
+      expect(cfg1.dynamicCreators).toBe(creatorHex);
+      expect(cfg1.dynamicSourceOrigins).toBe('https://git.napplet.soy');
+      expect(cfg1.indexLocalBlossom).toBe('http://127.0.0.1:19348');
+      expect(cfg1.artifactDir).toBe('/var/lib/napplet-space/index/artifacts');
+      expect(cfg1.turnUrls).toContain('turn:napplet.soy:3478');
+      expect(cfg1.turnSecretPath).toBe('/var/lib/napplet-space/cvm/turn-secret');
+      expect(cfg1.turnRelayOnly).toBe('1');
+
+      // Case 2: Persisted SPACE_RELAY_DOMAIN in shared/runtime.env takes priority when --relay-domain is omitted
+      writeFileSync(
+        join(deployRoot, 'shared/runtime.env'),
+        'SPACE_RELAY_DOMAIN=nostr-relay.napplet.soy\n',
+      );
+      const resRuntimeInherit = await runCmd(
+        [
+          'bash',
+          'scripts/deploy-remote.sh',
+          '--root',
+          deployRoot,
+          '--state-dir',
+          stateDir,
+          '--domain',
+          'napplet.soy',
+          '--print-resolved-config',
+        ],
+        {
+          env: {
+            NAPPLET_CADDY_FRAGMENT: caddyFrag,
+            NAPPLET_CVM_SERVICE_FILE: cvmUnit,
+          },
+        },
+      );
+      expect(resRuntimeInherit.code, resRuntimeInherit.stderr).toBe(0);
+      const cfg2 = JSON.parse(resRuntimeInherit.stdout);
+      expect(cfg2.relayDomain).toBe('nostr-relay.napplet.soy');
+      expect(cfg2.relayDomainSource).toBe('runtime.env');
+
+      // Case 3: Ambiguous existing Caddyfile without runtime.env or --relay-domain MUST fail fast
+      rmSync(join(deployRoot, 'shared/runtime.env'), { force: true });
+      writeFileSync(caddyFrag, ambiguousCaddy);
+      const resAmbiguous = await runCmd(
+        [
+          'bash',
+          'scripts/deploy-remote.sh',
+          '--root',
+          deployRoot,
+          '--state-dir',
+          stateDir,
+          '--domain',
+          'napplet.soy',
+          '--print-resolved-config',
+        ],
+        {
+          env: {
+            NAPPLET_CADDY_FRAGMENT: caddyFrag,
+            NAPPLET_CVM_SERVICE_FILE: cvmUnit,
+          },
+        },
+      );
+      expect(resAmbiguous.code).not.toBe(0);
+      expect(resAmbiguous.stderr).toContain('Multiple dedicated relay domains');
+
+      // Case 4: Host without systemd CVM/dynamic backends resolves cvmUseSystemd=false
+      const cleanRoot = join(work, 'clean-deploy');
+      mkdirSync(join(cleanRoot, 'shared'), { recursive: true });
+      const resPm2 = await runCmd(
+        [
+          'bash',
+          'scripts/deploy-remote.sh',
+          '--root',
+          cleanRoot,
+          '--state-dir',
+          stateDir,
+          '--domain',
+          'napplet.soy',
+          '--relay-domain',
+          'relay.napplet.soy',
+          '--print-resolved-config',
+        ],
+        {
+          env: {
+            NAPPLET_CADDY_FRAGMENT: join(work, 'nonexistent-caddyfile'),
+            NAPPLET_CVM_SERVICE_FILE: join(work, 'nonexistent-cvm.service'),
+          },
+        },
+      );
+      expect(resPm2.code, resPm2.stderr).toBe(0);
+      const cfg4 = JSON.parse(resPm2.stdout);
+      expect(cfg4.cvmUseSystemd).toBe(false);
+      expect(cfg4.relayDomain).toBe('relay.napplet.soy');
+      expect(cfg4.relayDomainSource).toBe('cli');
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  test('HIGH #6: backup.sh --full-archive packs Relay/GRASP/Blossom/previews/boards.sqlite.dynamic.sqlite/Studio DBs (excluding vault.key), verifies, restores, and prunes to 14 daily archives', async () => {
+    const work = mkdtempSync(join(tmpdir(), 'napplet-full-archive-test-'));
+    const liveDbs: Database[] = [];
+    try {
+      const stateDir = join(work, 'state');
+      const studioDir = join(work, 'studio-data');
+      const deployRoot = join(work, 'deploy');
+      const backupRoot = join(work, 'backups');
+      const ownerHex = 'b'.repeat(64);
+
+      const createWalDb = (dbPath: string, table: string, label: string) => {
+        mkdirSync(resolve(dbPath, '..'), { recursive: true });
+        const db = new Database(dbPath, { create: true });
+        db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE ${table} (id INTEGER PRIMARY KEY, label TEXT NOT NULL);`);
+        db.prepare(`INSERT INTO ${table} (id, label) VALUES (1, ?)`).run(label);
+        liveDbs.push(db);
+      };
+
+      // Full-state fixture mirroring live prod layout
+      mkdirSync(join(stateDir, 'relay/events'), { recursive: true });
+      writeFileSync(join(stateDir, 'relay/events/data.mdb'), 'lmdb-relay-bytes');
+      mkdirSync(join(stateDir, 'grasp/git/demo.git'), { recursive: true });
+      writeFileSync(join(stateDir, 'grasp/git/demo.git/HEAD'), 'ref: refs/heads/main\n');
+      mkdirSync(join(stateDir, 'blossom/blobs'), { recursive: true });
+      writeFileSync(join(stateDir, 'blossom/blobs/deadbeef'), 'blob-payload');
+      createWalDb(join(stateDir, 'blossom/index.sqlite'), 'blobs', 'deadbeef');
+      createWalDb(join(stateDir, 'index/catalog.sqlite'), 'manifests', 'catalog-row');
+      createWalDb(join(stateDir, 'index/discovery.sqlite'), 'queue', 'discovery-row');
+      mkdirSync(join(stateDir, 'index/previews'), { recursive: true });
+      writeFileSync(join(stateDir, 'index/previews/cover.png'), 'png-bytes');
+      mkdirSync(join(stateDir, 'moderation'), { recursive: true });
+      writeFileSync(join(stateDir, 'moderation/policy.json'), JSON.stringify({ version: 1 }));
+      createWalDb(join(stateDir, 'community/community.sqlite'), 'aliases', 'alice/app');
+      createWalDb(join(stateDir, 'cvm/boards.sqlite'), 'boards', 'board-1');
+      createWalDb(join(stateDir, 'cvm/boards.sqlite.dynamic.sqlite'), 'dyn', 'dynamic-handler-1');
+      writeFileSync(join(stateDir, 'cvm/identity'), 'cvm-identity-key-fixture');
+      writeFileSync(join(stateDir, 'cvm/turn-secret'), 'f'.repeat(64));
+
+      // Studio DBs + vault.key secret (vault.key MUST NOT be copied into archive!)
+      createWalDb(join(studioDir, 'requests.sqlite'), 'requests', 'req-1');
+      createWalDb(join(studioDir, `owners/${ownerHex}/studio.sqlite`), 'projects', 'draft-1');
+      writeFileSync(join(studioDir, 'vault.key'), 'TOP_SECRET_VAULT_KEY_BYTES', { mode: 0o600 });
+
+      mkdirSync(join(deployRoot, 'shared'), { recursive: true });
+      mkdirSync(join(deployRoot, 'releases/services/rel-daily-1'), { recursive: true });
+      symlinkSync(
+        join(deployRoot, 'releases/services/rel-daily-1'),
+        join(deployRoot, 'current'),
+      );
+      writeFileSync(join(deployRoot, 'shared/deploy-profile'), 'shared:3040:19350\n');
+      writeFileSync(join(deployRoot, 'shared/runtime.env'), 'SPACE_RELAY_DOMAIN=relay.napplet.soy\n');
+      writeFileSync(join(deployRoot, 'shared/cvm.env'), 'SPACE_DYNAMIC_ENABLED="1"\n');
+
+      // Seed 15 older daily archives (+ .sha256) and an incomplete staging dir to verify 14-day retention pruning
+      mkdirSync(backupRoot, { recursive: true });
+      for (let day = 1; day <= 15; day += 1) {
+        const dd = String(day).padStart(2, '0');
+        const fname = `napplet-202001${dd}T031500Z.tar.gz`;
+        writeFileSync(join(backupRoot, fname), `old-archive-${dd}`);
+        writeFileSync(join(backupRoot, `${fname}.sha256`), `${'0'.repeat(64)}  ${fname}\n`);
+      }
+      mkdirSync(join(backupRoot, '.snapshot-incomplete'), { recursive: true });
+
+      const fullRes = await runCmd([
+        'bash',
+        'scripts/backup.sh',
+        '--full-archive',
+        '--no-quiesce',
+        '--state-dir',
+        stateDir,
+        '--studio-dir',
+        studioDir,
+        '--deploy-root',
+        deployRoot,
+        '--backup-root',
+        backupRoot,
+        '--retain',
+        '14',
+      ]);
+      expect(fullRes.code, fullRes.stderr).toBe(0);
+      expect(fullRes.stdout).toContain('Verified backup:');
+
+      while (liveDbs.length) liveDbs.pop()?.close();
+
+      // Verify exact 14-archive retention (15 old + 1 new = 16 -> oldest 2 pruned, 14 remain!)
+      const remainingTarballs = readdirSync(backupRoot)
+        .filter((f) => /^napplet-\d{8}T\d{6}Z\.tar\.gz$/.test(f))
+        .sort();
+      expect(remainingTarballs.length).toBe(14);
+      expect(existsSync(join(backupRoot, 'napplet-20200101T031500Z.tar.gz'))).toBe(false);
+      expect(existsSync(join(backupRoot, 'napplet-20200101T031500Z.tar.gz.sha256'))).toBe(false);
+      expect(existsSync(join(backupRoot, 'napplet-20200102T031500Z.tar.gz'))).toBe(false);
+      expect(existsSync(join(backupRoot, 'napplet-20200103T031500Z.tar.gz'))).toBe(true);
+      expect(existsSync(join(backupRoot, '.snapshot-incomplete'))).toBe(true);
+
+      const newestArchive = join(backupRoot, remainingTarballs[remainingTarballs.length - 1]);
+      expect(lstatSync(newestArchive).mode & 0o777).toBe(0o600);
+      expect(lstatSync(`${newestArchive}.sha256`).mode & 0o777).toBe(0o600);
+
+      // Verify archive via scripts/backup.sh --verify <archive.tar.gz>
+      const verifyArch = await runCmd(['bash', 'scripts/backup.sh', '--verify', newestArchive]);
+      expect(verifyArch.code, verifyArch.stderr).toBe(0);
+      expect(verifyArch.stdout).toContain('Archive backup verified OK');
+
+      // Restore archive via scripts/backup.sh --restore <archive.tar.gz> --target <new-dir>
+      const restoredDir = join(work, 'restored-full');
+      const restoreArch = await runCmd([
+        'bash',
+        'scripts/backup.sh',
+        '--restore',
+        newestArchive,
+        '--target',
+        restoredDir,
+      ]);
+      expect(restoreArch.code, restoreArch.stderr).toBe(0);
+
+      // Confirm full state is restored intact (Relay LMDB, GRASP Git, Blossom blobs, previews, dynamic CVM DB, Studio DBs, shared configs)
+      expect(readFileSync(join(restoredDir, 'state/relay/events/data.mdb'), 'utf8')).toBe(
+        'lmdb-relay-bytes',
+      );
+      expect(readFileSync(join(restoredDir, 'state/grasp/git/demo.git/HEAD'), 'utf8')).toBe(
+        'ref: refs/heads/main\n',
+      );
+      expect(readFileSync(join(restoredDir, 'state/blossom/blobs/deadbeef'), 'utf8')).toBe(
+        'blob-payload',
+      );
+      expect(readFileSync(join(restoredDir, 'state/index/previews/cover.png'), 'utf8')).toBe(
+        'png-bytes',
+      );
+      expect(readFileSync(join(restoredDir, 'shared/runtime.env'), 'utf8')).toContain(
+        'SPACE_RELAY_DOMAIN=relay.napplet.soy',
+      );
+      expect(readFileSync(join(restoredDir, 'shared/cvm.env'), 'utf8')).toContain(
+        'SPACE_DYNAMIC_ENABLED="1"',
+      );
+      // vault.key MUST NOT exist in restored state/studio/
+      expect(existsSync(join(restoredDir, 'state/studio/vault.key'))).toBe(false);
+
+      // Verify boards.sqlite.dynamic.sqlite & Studio DB integrity and row contents
+      const dynDb = new Database(join(restoredDir, 'state/cvm/boards.sqlite.dynamic.sqlite'), {
+        readonly: true,
+      });
+      try {
+        expect(dynDb.query('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+        expect(dynDb.query('SELECT id, label FROM dyn').all()).toEqual([
+          { id: 1, label: 'dynamic-handler-1' },
+        ]);
+      } finally {
+        dynDb.close();
+      }
+      const ownerStudioDb = new Database(
+        join(restoredDir, `state/studio/owners/${ownerHex}/studio.sqlite`),
+        { readonly: true },
+      );
+      try {
+        expect(ownerStudioDb.query('PRAGMA integrity_check').all()).toEqual([
+          { integrity_check: 'ok' },
+        ]);
+        expect(ownerStudioDb.query('SELECT id, label FROM projects').all()).toEqual([
+          { id: 1, label: 'draft-1' },
+        ]);
+      } finally {
+        ownerStudioDb.close();
+      }
+
+      // Tampering with archive MUST fail --verify
+      const bytes = Buffer.from(readFileSync(newestArchive));
+      bytes[bytes.length - 1] = bytes[bytes.length - 1] ^ 0xff;
+      writeFileSync(newestArchive, bytes);
+      const badVerify = await runCmd(['bash', 'scripts/backup.sh', '--verify', newestArchive]);
+      expect(badVerify.code).not.toBe(0);
+    } finally {
+      while (liveDbs.length) liveDbs.pop()?.close();
       rmSync(work, { recursive: true, force: true });
     }
   });

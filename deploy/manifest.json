@@ -66,7 +66,8 @@
     "soyli": {
       "repository": "soytec/soyli",
       "version": "0.36.0",
-      "bridgeRelease": "soyli-v0.36.0"
+      "bridgeRelease": "soyli-v0.36.0",
+      "commit": "f48dbfb931cd083536170367d777d184fd459a04"
     },
     "relay": {
       "repository": "soytec/napplet-services",
