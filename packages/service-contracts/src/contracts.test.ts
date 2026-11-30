@@ -12,6 +12,17 @@ import { draftPreviewRevisionSchema } from './studio/preview-contract.ts';
 import { hostedStudioClient, parseSseChunk, studioStreamEventSchema } from './studio/hosted-client.ts';
 import { providers, validEndpoint } from './studio/connections-model.ts';
 import { normalizeTarget } from './moderation.ts';
+import {
+  buildCashuDirectPaymentTags,
+  buildLightningPaymentTags,
+  createBuilderCvmClient,
+  extractBuilderToolResult,
+  NAPPLET_CVM_PROTOCOL,
+  parseBuilderAnnouncementTags,
+  PMI_CASHU_V4_DIRECT,
+  PMI_LIGHTNING_BOLT11,
+  topUpInputSchema,
+} from './builder-cvm/index.ts';
 import { verifyContracts } from '../../../scripts/verify-contracts.ts';
 
 describe('@soytec/service-contracts', () => {
@@ -174,6 +185,84 @@ describe('@soytec/service-contracts', () => {
     });
     expect(publicDetailPath({ naddr: null, revisionId: rev })).toBe(`/r/${rev}`);
     expect(normalizeTarget('pubkey', rev)).toBe(rev);
+  });
+
+  test('builder-cvm browser contracts validate CEP-8 tags, announcements, strict schemas, and client wrapper', async () => {
+    expect(NAPPLET_CVM_PROTOCOL).toBe('napplet-cvm-v1');
+    expect(() =>
+      topUpInputSchema.parse({
+        idempotencyKey: 'k1',
+        pmi: PMI_CASHU_V4_DIRECT,
+        mode: 'transparent',
+        amount: '500',
+        principal: 'a'.repeat(64),
+      }),
+    ).toThrow();
+    expect(() =>
+      topUpInputSchema.parse({
+        idempotencyKey: 'k1',
+        pmi: PMI_CASHU_V4_DIRECT,
+        mode: 'transparent',
+        amount: '500',
+        credits: '500',
+      }),
+    ).toThrow();
+
+    const tags = buildCashuDirectPaymentTags('cashuBtoken123', 'explicit_gating');
+    expect(tags).toEqual([
+      ['pmi', PMI_CASHU_V4_DIRECT],
+      ['payment_interaction', 'explicit_gating'],
+      ['direct_payment', PMI_CASHU_V4_DIRECT, 'cashuBtoken123'],
+    ]);
+    expect(buildLightningPaymentTags('transparent')).toEqual([
+      ['pmi', PMI_LIGHTNING_BOLT11],
+      ['payment_interaction', 'transparent'],
+    ]);
+
+    const parsed = parseBuilderAnnouncementTags([
+      ['pmi', PMI_CASHU_V4_DIRECT],
+      ['pmi', PMI_LIGHTNING_BOLT11],
+      ['payment_interaction', 'transparent'],
+      ['payment_interaction', 'explicit_gating'],
+      ['cap', 'top_up', '100-100000', 'sat'],
+      ['i', 'b'.repeat(64), 'start_session'],
+      ['k', 'io.contextvm/common-schema'],
+      ['t', 'napplet-cvm-v1'],
+    ]);
+    expect(parsed.pmis).toEqual([PMI_CASHU_V4_DIRECT, PMI_LIGHTNING_BOLT11]);
+    expect(parsed.topUpCap).toEqual({ minimum: '100', maximum: '100000', unit: 'sat' });
+    expect(parsed.commonSchemas.start_session).toBe('b'.repeat(64));
+    expect(parsed.hasCommonSchemaMarker).toBe(true);
+    expect(parsed.categories).toEqual(['napplet-cvm-v1']);
+
+    let capturedTags: string[][] | undefined;
+    const client = createBuilderCvmClient({
+      async callTool(name, _args, options) {
+        capturedTags = options?.eventTags;
+        if (name === 'top_up') {
+          return {
+            structuredContent: {
+              topUpId: 'tu-1',
+              state: 'settled',
+              amount: '500',
+              unit: 'sat',
+              paymentInteraction: 'transparent',
+            },
+            content: [],
+          };
+        }
+        return { isError: true, content: [{ type: 'text', text: 'boom' }] };
+      },
+    });
+    const res = await client.topUp(
+      { idempotencyKey: 'tu-k1', pmi: PMI_CASHU_V4_DIRECT, mode: 'transparent', amount: '500' },
+      { cashuToken: 'cashuBsecret' },
+    );
+    expect('topUpId' in res && res.state).toBe('settled');
+    expect(capturedTags).toEqual(buildCashuDirectPaymentTags('cashuBsecret', 'transparent'));
+    expect(() =>
+      extractBuilderToolResult({ isError: true, content: [{ type: 'text', text: 'failed' }] }),
+    ).toThrow('failed');
   });
 
   test('packed @soytec/service-contracts passes browser-safety, Bun.build(browser), and external consumer tsc', async () => {

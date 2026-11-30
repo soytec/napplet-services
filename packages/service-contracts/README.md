@@ -25,3 +25,6 @@ Browser-safe pure-ESM contracts, Zod schemas, public catalog models, and HTTP/SS
 - `@soytec/service-contracts/studio/preview-contract` — `draftPreviewRevisionSchema`, `DraftPreviewRevision`
 - `@soytec/service-contracts/studio/connections-model` — inference provider definitions and validation
 - `@soytec/service-contracts/studio/types` — Studio workspace, job, publication, proposal, merge, and SSE stream types
+- `@soytec/service-contracts/builder-cvm` — `napplet-cvm-v1` Market Builder CVM schemas, CEP-8 payment tag helpers, CEP-15 announcement parser, and typed client wrapper
+- `@soytec/service-contracts/builder-cvm/schemas` — strict browser-safe Zod schemas for `napplet-cvm-v1` tool inputs and domain results
+- `@soytec/service-contracts/builder-cvm/client` — `createBuilderCvmClient`, `extractBuilderToolResult`, `buildCashuDirectPaymentTags`, `buildLightningPaymentTags`, `parseBuilderAnnouncementTags`

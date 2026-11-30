@@ -9,3 +9,4 @@ export * from './share-note.ts';
 export * from './moderation.ts';
 export * from './ssr.ts';
 export * from './studio/index.ts';
+export * from './builder-cvm/index.ts';
