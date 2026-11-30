@@ -36,9 +36,9 @@
     "@noble/hashes": "2.0.1",
     "@resvg/resvg-js": "2.6.2",
     "@scure/base": "2.4.0",
-    "@soytec/creator": "file:./vendor/soytec-packages/soytec-creator-0.35.0.tgz",
-    "@soytec/protocol": "file:./vendor/soytec-packages/soytec-protocol-0.35.0.tgz",
-    "@soytec/runtime": "file:./vendor/soytec-packages/soytec-runtime-0.35.0.tgz",
+    "@soytec/creator": "0.35.0",
+    "@soytec/protocol": "0.35.0",
+    "@soytec/runtime": "0.35.0",
     "@soytec/service-contracts": "workspace:*",
     "applesauce-core": "7.0.3",
     "applesauce-loaders": "7.0.2",
@@ -58,10 +58,5 @@
     "@types/bun": "1.4.2",
     "@types/ws": "8.18.1",
     "typescript": "7.0.2"
-  },
-  "overrides": {
-    "@soytec/protocol": "file:./vendor/soytec-packages/soytec-protocol-0.35.0.tgz",
-    "@soytec/runtime": "file:./vendor/soytec-packages/soytec-runtime-0.35.0.tgz",
-    "@soytec/creator": "file:./vendor/soytec-packages/soytec-creator-0.35.0.tgz"
   }
 }
