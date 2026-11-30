@@ -1,0 +1,90 @@
+{
+	admin off
+}
+
+# GRASP requires Git smart HTTP and the repository relay at one root origin.
+http://127.0.0.1:8082 {
+	bind 127.0.0.1
+	header -Server
+	request_body {
+		max_size 52428800
+	}
+	@private path /metrics /metrics/*
+	handle @private {
+		respond 404
+	}
+	@git_cors_preflight {
+		method OPTIONS
+		path *.git/info/refs *.git/git-upload-pack *.git/git-receive-pack
+	}
+	handle @git_cors_preflight {
+		header {
+			Access-Control-Allow-Origin *
+			Access-Control-Allow-Methods "GET, POST, OPTIONS"
+			Access-Control-Allow-Headers "Content-Type, Authorization, Git-Protocol"
+			Access-Control-Expose-Headers "Content-Type"
+			Access-Control-Max-Age 86400
+		}
+		respond 204
+	}
+	@git_smart_http {
+		path *.git/info/refs *.git/git-upload-pack *.git/git-receive-pack
+	}
+	handle @git_smart_http {
+		header {
+			defer
+			Access-Control-Allow-Origin *
+			Access-Control-Allow-Methods "GET, POST, OPTIONS"
+			Access-Control-Allow-Headers "Content-Type, Authorization, Git-Protocol"
+			Access-Control-Expose-Headers "Content-Type"
+		}
+		reverse_proxy 127.0.0.1:19349
+	}
+	handle {
+		reverse_proxy 127.0.0.1:19349
+	}
+}
+
+# Blob bytes have a separate origin and the root paths required by Blossom.
+http://127.0.0.1:8081 {
+	bind 127.0.0.1
+	header -Server
+	reverse_proxy 127.0.0.1:19348
+}
+
+# Main site origin: route service APIs directly to napplet-services and fallback web traffic to stateless napplet-soy.
+{$SPACE_SITE_ADDRESS:http://localhost:8080} {
+	bind 127.0.0.1 ::1
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+	# Private loopback SSR endpoints must never be exposed on the public origin.
+	@internal path /internal /internal/*
+	handle @internal {
+		respond 404
+	}
+	# Hosted Studio (NIP-98 HTTPS + SSE) must match before /api/* catalog routes.
+	@studio path /api/studio /api/studio/*
+	handle @studio {
+		reverse_proxy 127.0.0.1:{$SPACE_STUDIO_PORT:19352} {
+			flush_interval -1
+		}
+	}
+	# Catalog, Site API, OG, Previews, CLI downloads, well-known bootstrap, sitemap & robots.
+	@catalog path /api/* /cli/download/* /.well-known/napplet.json /sitemap.xml /robots.txt
+	handle @catalog {
+		reverse_proxy 127.0.0.1:{$SPACE_CATALOG_PORT:19350}
+	}
+	# Nostr relay endpoint.
+	@relay path /relay /relay/
+	handle @relay {
+		reverse_proxy 127.0.0.1:{$SPACE_RELAY_PORT:19347}
+	}
+	# Fallback: pages, SSR, static assets, and /install.sh served by stateless napplet-soy.
+	handle {
+		reverse_proxy 127.0.0.1:{$SPACE_WEB_PORT:3000}
+	}
+}

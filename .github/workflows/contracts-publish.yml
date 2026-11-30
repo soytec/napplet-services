@@ -1,0 +1,206 @@
+name: Publish @soytec/service-contracts
+
+# Publishes @soytec/service-contracts to public npmjs.org using GitHub Actions
+# OIDC Trusted Publishing (no long-lived NPM_TOKEN / NODE_AUTH_TOKEN secrets).
+#
+# One-time maintainer setup on npmjs.org (Package Settings -> Trusted Publisher -> GitHub Actions):
+#   Organization/User: soytec
+#   Repository:        napplet-services
+#   Workflow filename: contracts-publish.yml
+#   Environment:       (leave blank unless an environment is added to the publish job)
+#
+# Never runs on pull requests. Trigger via a version tag (`service-contracts-v<semver>`)
+# or explicit `workflow_dispatch` (which defaults to `dry_run: true`).
+
+on:
+  push:
+    tags:
+      - 'service-contracts-v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run npm publish with --dry-run (no registry write)'
+        type: boolean
+        required: false
+        default: true
+      dist_tag:
+        description: 'npm dist-tag to publish under (latest or next)'
+        type: choice
+        required: false
+        default: latest
+        options:
+          - latest
+          - next
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contracts-publish
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify @soytec/service-contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+      dist_tag: ${{ steps.meta.outputs.dist_tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: '1.3.11'
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Build and verify @soytec/service-contracts
+        run: bun run contracts:verify
+      - name: Typecheck repository
+        run: bun run typecheck
+      - name: Ensure generated discovery relays file is synchronized
+        run: git diff --exit-code -- packages/service-contracts/src/_discovery-relays.ts
+      - name: Run @soytec/service-contracts unit tests
+        run: bun test packages/service-contracts
+      - name: Validate release metadata and trigger guardrails
+        id: meta
+        env:
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_DIST_TAG: ${{ inputs.dist_tag }}
+        run: |
+          bun -e '
+            import { appendFileSync } from "node:fs";
+            import { SERVICE_CONTRACTS_VERSION } from "./packages/service-contracts/dist/version.js";
+
+            const manifest = await Bun.file("packages/service-contracts/package.json").json();
+            if (manifest.name !== "@soytec/service-contracts") {
+              throw new Error(`Unexpected package name: ${manifest.name}`);
+            }
+            if (manifest.private === true) {
+              throw new Error("@soytec/service-contracts must not be private");
+            }
+            if (manifest.license !== "MIT") {
+              throw new Error(`Unexpected license: ${manifest.license}`);
+            }
+            const version = manifest.version;
+            if (typeof version !== "string" || !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) {
+              throw new Error(`Invalid semver version: ${version}`);
+            }
+            if (SERVICE_CONTRACTS_VERSION !== version) {
+              throw new Error(
+                `SERVICE_CONTRACTS_VERSION (${SERVICE_CONTRACTS_VERSION}) does not match package.json version (${version})`,
+              );
+            }
+            const repoUrl = manifest.repository?.url;
+            const repoDir = manifest.repository?.directory;
+            if (repoUrl !== "https://github.com/soytec/napplet-services.git" || repoDir !== "packages/service-contracts") {
+              throw new Error(`Unexpected repository metadata for provenance: ${JSON.stringify(manifest.repository)}`);
+            }
+            for (const section of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+              for (const [dep, spec] of Object.entries(manifest[section] ?? {})) {
+                if (typeof spec !== "string" || /^(workspace:|file:|link:|git\+|https?:)/.test(spec)) {
+                  throw new Error(`Non-publishable dependency specifier in ${section}: ${dep} -> ${spec}`);
+                }
+              }
+            }
+
+            const eventName = process.env.GITHUB_EVENT_NAME ?? "";
+            const ref = process.env.GITHUB_REF ?? "";
+            let dryRun;
+            let distTag;
+            if (eventName === "push") {
+              const expectedRef = `refs/tags/service-contracts-v${version}`;
+              if (ref !== expectedRef) {
+                throw new Error(`Tag ${ref} does not match package version (${version}); expected ${expectedRef}`);
+              }
+              dryRun = "false";
+              distTag = version.includes("-") ? "next" : "latest";
+            } else if (eventName === "workflow_dispatch") {
+              dryRun = process.env.INPUT_DRY_RUN === "false" ? "false" : "true";
+              distTag = process.env.INPUT_DIST_TAG || "latest";
+              if (distTag !== "latest" && distTag !== "next") {
+                throw new Error(`Unsupported dist_tag: ${distTag}`);
+              }
+              if (dryRun === "false") {
+                const allowedRef = ref === "refs/heads/main" || ref.startsWith("refs/tags/service-contracts-v");
+                if (!allowedRef) {
+                  throw new Error(
+                    `Live publish via workflow_dispatch is only allowed from main or a service-contracts-v* tag (got ${ref})`,
+                  );
+                }
+                if (ref.startsWith("refs/tags/service-contracts-v") && ref !== `refs/tags/service-contracts-v${version}`) {
+                  throw new Error(`Tag ${ref} does not match package version (${version})`);
+                }
+              }
+            } else {
+              throw new Error(`Unsupported event for contracts-publish.yml: ${eventName}`);
+            }
+
+            if (version.includes("-") && distTag === "latest") {
+              throw new Error(`Refusing to publish prerelease ${version} under dist-tag "latest" (use "next")`);
+            }
+
+            const out = process.env.GITHUB_OUTPUT;
+            if (!out) throw new Error("GITHUB_OUTPUT is not set");
+            appendFileSync(out, `version=${version}\n`);
+            appendFileSync(out, `dry_run=${dryRun}\n`);
+            appendFileSync(out, `dist_tag=${distTag}\n`);
+            console.log(`Validated @soytec/service-contracts@${version} (dry_run=${dryRun}, dist_tag=${distTag}).`);
+          '
+
+  publish:
+    name: Publish to npmjs.org (OIDC)
+    needs: verify
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: '1.3.11'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Build and verify @soytec/service-contracts
+        run: bun run contracts:verify
+      - name: Verify npm CLI supports OIDC trusted publishing (>= 11.5.1)
+        run: |
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const raw = execFileSync("npm", ["--version"], { encoding: "utf8" }).trim();
+            const [maj, min, pat] = raw.split(".").map(Number);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            console.log(`npm CLI version: ${raw}`);
+            if (!ok) {
+              console.error(`npm >= 11.5.1 is required for OIDC trusted publishing; found ${raw}`);
+              process.exit(1);
+            }
+          '
+      - name: Publish @soytec/service-contracts via OIDC trusted publishing
+        working-directory: packages/service-contracts
+        env:
+          DRY_RUN: ${{ needs.verify.outputs.dry_run }}
+          DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
+          PACKAGE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          if [[ "${DRY_RUN}" == "true" ]]; then
+            echo "Dry-run publish of @soytec/service-contracts@${PACKAGE_VERSION} (dist-tag: ${DIST_TAG})..."
+            npm publish --provenance --access public --registry https://registry.npmjs.org --tag "${DIST_TAG}" --dry-run
+          else
+            echo "Publishing @soytec/service-contracts@${PACKAGE_VERSION} via OIDC (dist-tag: ${DIST_TAG})..."
+            npm publish --provenance --access public --registry https://registry.npmjs.org --tag "${DIST_TAG}"
+          fi

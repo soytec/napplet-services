@@ -1,0 +1,102 @@
+import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+const root = resolve(import.meta.dir, '..');
+
+function extractBlock(source: string, headerPattern: RegExp): string {
+  const match = headerPattern.exec(source);
+  if (!match || match.index === undefined) {
+    throw new Error(`Could not locate block matching ${headerPattern}`);
+  }
+  const openBrace = source.indexOf('{', match.index + match[0].length - 1);
+  let depth = 0;
+  for (let i = openBrace; i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1;
+    else if (source[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(match.index, i + 1);
+    }
+  }
+  throw new Error(`Unclosed block matching ${headerPattern}`);
+}
+
+test('infra/Caddyfile routes service APIs, blocks /internal/*, streams Studio SSE, and falls back to stateless web', () => {
+  const caddy = readFileSync(resolve(root, 'infra/Caddyfile'), 'utf8');
+  const siteBlock = extractBlock(caddy, /\{\$SPACE_SITE_ADDRESS:http:\/\/localhost:8080\}\s*\{/);
+
+  const internalIdx = siteBlock.indexOf('handle @internal');
+  const studioIdx = siteBlock.indexOf('handle @studio');
+  const catalogIdx = siteBlock.indexOf('handle @catalog');
+  const relayIdx = siteBlock.indexOf('handle @relay');
+  const fallbackIdx = siteBlock.lastIndexOf('\thandle {');
+
+  expect(internalIdx).toBeGreaterThan(-1);
+  expect(studioIdx).toBeGreaterThan(internalIdx);
+  expect(catalogIdx).toBeGreaterThan(studioIdx);
+  expect(relayIdx).toBeGreaterThan(catalogIdx);
+  expect(fallbackIdx).toBeGreaterThan(relayIdx);
+
+  // /internal/* MUST return 404 before any proxy
+  expect(siteBlock).toContain('@internal path /internal /internal/*');
+  const internalHandle = extractBlock(siteBlock, /handle @internal\s*\{/);
+  expect(internalHandle).toContain('respond 404');
+  expect(internalHandle).not.toContain('reverse_proxy');
+
+  // /api/studio/* routes to Hosted Studio with unbuffered SSE flushing
+  expect(siteBlock).toContain('@studio path /api/studio /api/studio/*');
+  const studioHandle = extractBlock(siteBlock, /handle @studio\s*\{/);
+  expect(studioHandle).toContain('127.0.0.1:{$SPACE_STUDIO_PORT:19352}');
+  expect(studioHandle).toContain('flush_interval -1');
+
+  // /api/*, /cli/download/*, /.well-known/napplet.json, /sitemap.xml, /robots.txt route to Catalog API
+  expect(siteBlock).toContain(
+    '@catalog path /api/* /cli/download/* /.well-known/napplet.json /sitemap.xml /robots.txt',
+  );
+  const catalogHandle = extractBlock(siteBlock, /handle @catalog\s*\{/);
+  expect(catalogHandle).toContain('127.0.0.1:{$SPACE_CATALOG_PORT:19350}');
+
+  // /relay routes to relay
+  expect(siteBlock).toContain('@relay path /relay /relay/');
+  const relayHandle = extractBlock(siteBlock, /handle @relay\s*\{/);
+  expect(relayHandle).toContain('127.0.0.1:{$SPACE_RELAY_PORT:19347}');
+
+  // Fallback routes to stateless napplet-soy web shell
+  const fallbackHandle = siteBlock.slice(fallbackIdx);
+  expect(fallbackHandle).toContain('127.0.0.1:{$SPACE_WEB_PORT:3000}');
+
+  // Blossom origin block stays intact
+  const blossomBlock = extractBlock(caddy, /http:\/\/127\.0\.0\.1:8081\s*\{/);
+  expect(blossomBlock).toContain('reverse_proxy 127.0.0.1:19348');
+});
+
+test('deploy/manifest.json pins all component, package, contract, and state-schema versions with zero secrets', () => {
+  const raw = readFileSync(resolve(root, 'deploy/manifest.json'), 'utf8');
+  const manifest = JSON.parse(raw);
+
+  expect(manifest.schema).toBe('soytec-deploy-manifest/v1');
+  expect(manifest.runtime.servicesBun).toBe('1.3.8');
+  expect(manifest.runtime.servicesCpuProfile).toBe('legacy-x64');
+  expect(manifest.packages.soytecProtocol).toBe('0.35.0');
+  expect(manifest.packages.soytecRuntime).toBe('0.35.0');
+  expect(manifest.packages.soytecCreator).toBe('0.35.0');
+  expect(manifest.packages.soytecServiceContracts).toBe('0.1.0');
+  expect(manifest.contracts.catalogSsrApi).toBe('1');
+  expect(manifest.contracts.hostedStudioHttpSse).toBe('1');
+  for (const key of ['web', 'studio', 'catalog', 'indexer', 'worker', 'soyli', 'relay', 'blossom', 'grasp', 'cvm']) {
+    expect(manifest.components[key]).toBeDefined();
+  }
+  for (const key of [
+    'catalogIndexSqlite',
+    'communitySqlite',
+    'blossomSqlite',
+    'studioStateSqlite',
+    'studioRequestsSqlite',
+    'moderationPolicy',
+    'publicCache',
+  ]) {
+    expect(typeof manifest.stateSchemas[key]).toBe('number');
+  }
+  // Ensure no secrets or private keys are embedded in the public template
+  expect(raw).not.toMatch(/nsec1|ncryptsec1|sk-[a-zA-Z0-9]|vault\.key|password|secret_key|BEGIN PRIVATE KEY/i);
+});
