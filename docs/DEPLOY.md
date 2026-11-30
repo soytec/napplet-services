@@ -25,6 +25,7 @@ All operational scripts are compatible with **Bun 1.3.8 (`legacy-x64`)** and **B
       previous -> <prev-id>  # Previous web symlink for rollback
   current -> releases/services/current   # Compatibility symlink for napplet-studio.service
   shared/
+    runtime.env              # Auto-generated non-secret topology (origins, ports, relay hints) used by rollback.sh
     server.env               # Operator-only runtime secrets (never committed or backed up in plaintext)
     deploy-profile           # <proxy_mode>:<web_port>:<catalog_port>
     Caddyfile.next

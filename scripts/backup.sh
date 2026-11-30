@@ -399,7 +399,7 @@ run_backup() {
   if [[ -z "$STUDIO_DIR" ]]; then
     if [[ -d "$STATE_DIR/studio" ]]; then
       STUDIO_DIR="$STATE_DIR/studio"
-    elif [[ "$STATE_DIR_EXPLICIT" -eq 0 && -d "/var/lib/napplet-studio/data" ]]; then
+    elif [[ "$STATE_DIR" == "/var/lib/napplet-space" && -d "/var/lib/napplet-studio/data" ]]; then
       STUDIO_DIR="/var/lib/napplet-studio/data"
     else
       STUDIO_DIR="$STATE_DIR/studio"
@@ -613,19 +613,22 @@ run_restore() {
   # Always verify the backup completely before touching anything on disk.
   verify_backup "$RESTORE_DIR"
 
-  local target_non_empty=0
+  local non_empty_dirs=()
   if is_dir_non_empty "$TARGET_DIR"; then
-    target_non_empty=1
+    non_empty_dirs+=("$TARGET_DIR")
   fi
   if [[ "$STUDIO_TARGET" != "$TARGET_DIR/studio" ]] && is_dir_non_empty "$STUDIO_TARGET"; then
-    target_non_empty=1
+    non_empty_dirs+=("$STUDIO_TARGET")
   fi
 
-  if [[ "$target_non_empty" -eq 1 && "$FORCE" -ne 1 ]]; then
+  if [[ "${#non_empty_dirs[@]}" -gt 0 && "$FORCE" -ne 1 ]]; then
+    local joined_dirs
+    joined_dirs=$(printf '%s, ' "${non_empty_dirs[@]}")
+    joined_dirs="${joined_dirs%, }"
     if [[ "$DRY_RUN" -eq 1 ]]; then
-      printf '[dry-run] Target directory is non-empty; real restore will refuse without --force.\n'
+      printf '[dry-run] Target directory is non-empty (%s); real restore will refuse without --force.\n' "$joined_dirs"
     else
-      die "Refusing to overwrite non-empty target directory ($TARGET_DIR). Pass --force to overwrite."
+      die "Refusing to overwrite non-empty target directory ($joined_dirs). Pass --force to overwrite."
     fi
   fi
 

@@ -491,6 +491,28 @@ describe('scripts/backup.sh round-trip (WAL SQLite + verify + restore safety)', 
         expect(readFileSync(join(restoreTarget, 'index/marker.txt'), 'utf8')).toBe('existing-data');
         expect(existsSync(join(restoreTarget, 'index/catalog.sqlite'))).toBe(false);
 
+        // 1b. Non-empty --studio-target without --force MUST name the studio target in the refusal message
+        const emptyMainTarget = join(work, 'empty-main-state');
+        const nonEmptyStudioTarget = join(work, 'existing-studio-state');
+        mkdirSync(emptyMainTarget, { recursive: true });
+        mkdirSync(nonEmptyStudioTarget, { recursive: true });
+        writeFileSync(join(nonEmptyStudioTarget, 'marker.txt'), 'studio-data');
+        const studioRefusedRes = await runCmd(
+          [
+            'bash',
+            'scripts/backup.sh',
+            '--restore',
+            backupDir,
+            '--target',
+            emptyMainTarget,
+            '--studio-target',
+            nonEmptyStudioTarget,
+          ],
+          { env },
+        );
+        expect(studioRefusedRes.code).not.toBe(0);
+        expect(studioRefusedRes.stderr).toContain(nonEmptyStudioTarget);
+
         // 2. --dry-run MUST succeed without writing anything
         const dryRes = await runCmd(
           ['bash', 'scripts/backup.sh', '--restore', backupDir, '--target', restoreTarget, '--dry-run'],
@@ -704,6 +726,180 @@ exit 0
       rmSync(work, { recursive: true, force: true });
     }
   });
+
+  test('shared mode validates merged host Caddyfile via deploy-caddy.ts and restores host snapshot when no prior fragment existed', async () => {
+    const work = mkdtempSync(join(tmpdir(), 'napplet-rollback-shared-'));
+    try {
+      const { root, svcR1, svcR2, activeCaddy } = setupRollbackFixture(work);
+      const hostCaddy = join(work, 'host.Caddyfile');
+      writeFileSync(
+        hostCaddy,
+        `other.example.com {\n\trespond "ok"\n}\nimport ${activeCaddy}\n`,
+      );
+      writeFileSync(
+        join(root, 'shared/Caddyfile.host.previous'),
+        'other.example.com {\n\trespond "ok"\n}\n',
+      );
+      writeFileSync(join(root, 'shared/Caddyfile.previous'), '# valid-fragment\n');
+
+      // Fake caddy that records the exact config file contents passed to `validate`
+      const validatedLog = join(work, 'validated.txt');
+      const fakeCaddy = join(work, 'fake-caddy');
+      writeFileSync(
+        fakeCaddy,
+        `#!/usr/bin/env bash
+cfg=""
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "--config" ]]; then cfg="$2"; shift 2; else shift; fi
+done
+cat "$cfg" > "${validatedLog}"
+if grep -q "INVALID_HOST" "$cfg"; then exit 1; fi
+exit 0
+`,
+      );
+      chmodSync(fakeCaddy, 0o755);
+
+      const res = await runCmd([
+        'bash',
+        'scripts/rollback.sh',
+        '--root',
+        root,
+        '--component',
+        'services',
+        '--proxy-mode',
+        'shared',
+        '--caddy-config',
+        activeCaddy,
+        '--host-caddy-config',
+        hostCaddy,
+        '--caddy-bin',
+        fakeCaddy,
+        '--skip-service-reload',
+      ]);
+      expect(res.code, res.stderr).toBe(0);
+      // Confirm caddy validate received the MERGED host Caddyfile importing Caddyfile.previous (not just the fragment!)
+      const validatedContent = readFileSync(validatedLog, 'utf8');
+      expect(validatedContent).toContain('other.example.com {');
+      expect(validatedContent).toContain(`import ${join(root, 'shared/Caddyfile.previous')}`);
+      expect(realpathSync(join(root, 'releases/services/current'))).toBe(realpathSync(svcR1));
+
+      // Now test initial-shared-deploy rollback where Caddyfile.previous does not exist, only Caddyfile.host.previous
+      rmSync(join(root, 'shared/Caddyfile.previous'));
+      const resHostOnly = await runCmd([
+        'bash',
+        'scripts/rollback.sh',
+        '--root',
+        root,
+        '--component',
+        'services',
+        '--to',
+        'rel-200',
+        '--proxy-mode',
+        'shared',
+        '--caddy-config',
+        activeCaddy,
+        '--host-caddy-config',
+        hostCaddy,
+        '--caddy-bin',
+        fakeCaddy,
+        '--skip-service-reload',
+      ]);
+      expect(resHostOnly.code, resHostOnly.stderr).toBe(0);
+      expect(readFileSync(hostCaddy, 'utf8')).toBe('other.example.com {\n\trespond "ok"\n}\n');
+      expect(existsSync(activeCaddy)).toBe(false);
+      expect(realpathSync(join(root, 'releases/services/current'))).toBe(realpathSync(svcR2));
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  test('all infra/*.ecosystem.config.cjs configs (including grasp) load cleanly with persisted runtime.env topology', async () => {
+    const runtimeEnv = {
+      SPACE_RELEASE_DIR: REPO_ROOT,
+      SPACE_RELEASE_ID: 'rel-verify-1',
+      SPACE_SERVICE_PREFIX: 'napplet',
+      BUN_BIN: 'bun',
+      SPACE_DOMAIN: 'napplet.soy',
+      SPACE_SITE_ORIGIN: 'https://napplet.soy',
+      SPACE_BLOSSOM_ORIGIN: 'https://blossom.napplet.soy',
+      SPACE_BLOSSOM_PORT: '19348',
+      SPACE_BLOSSOM_INSTANCE: 'napplet.soy',
+      SPACE_GRASP_ORIGIN: 'https://git.napplet.soy',
+      SPACE_GRASP_BIND: '127.0.0.1:19349',
+      SPACE_GRASP_INSTANCE: 'napplet.soy',
+      SPACE_GRASP_LOCAL: '0',
+      SPACE_RELAY_ORIGIN: 'https://relay.napplet.soy',
+      SPACE_RELAY_ALIASES: 'https://napplet.soy/relay',
+      SPACE_RELAY_BIND: '127.0.0.1:19347',
+      SPACE_RELAY_CVM_BIND: '127.0.0.1:19351',
+      SPACE_RELAY_INSTANCE: 'napplet.soy',
+      SPACE_CATALOG_HOST: '127.0.0.1',
+      SPACE_CATALOG_PORT: '19350',
+      SPACE_CLI_DOWNLOAD_DIR: '/opt/napplet-space/downloads/cli',
+      SPACE_MODERATION_FILE: '/var/lib/napplet-space/moderation/policy.json',
+      SPACE_INDEX_DIR: '/var/lib/napplet-space/index',
+      SPACE_INDEX_RELAYS: 'ws://127.0.0.1:19347/relay,wss://relay.primal.net',
+      SPACE_INDEX_HINTS: 'wss://relay.napplet.soy,wss://relay.primal.net',
+      SPACE_COMMUNITY_DIR: '/var/lib/napplet-space/community',
+      SPACE_CVM_KEY_PATH: '/var/lib/napplet-space/cvm/identity',
+      SPACE_CVM_DATA_PATH: '/var/lib/napplet-space/cvm/boards.sqlite',
+      SPACE_CVM_RELAYS: 'ws://127.0.0.1:19351',
+      SPACE_CVM_PUBLIC_RELAYS: 'wss://relay.napplet.soy',
+      SPACE_CVM_ANNOUNCE: '1',
+      SPACE_CVM_PUBKEY: 'a'.repeat(64),
+      SPACE_ADMIN_PUBKEYS: 'b'.repeat(64),
+      BUILDER_CVM_RELAYS: 'ws://127.0.0.1:19351',
+    };
+
+    const configs = [
+      'infra/catalog.ecosystem.config.cjs',
+      'infra/relay.ecosystem.config.cjs',
+      'infra/blossom.ecosystem.config.cjs',
+      'infra/grasp.ecosystem.config.cjs',
+      'infra/indexer.ecosystem.config.cjs',
+      'infra/cvm.ecosystem.config.cjs',
+      'infra/builder-cvm.ecosystem.config.cjs',
+    ];
+
+    const res = await runCmd(
+      [
+        'bun',
+        '-e',
+        `
+        const configs = JSON.parse(process.argv[1]);
+        const out = {};
+        for (const rel of configs) {
+          const mod = require(process.cwd() + "/" + rel);
+          if (!Array.isArray(mod.apps) || mod.apps.length !== 1) throw new Error("Invalid PM2 config: " + rel);
+          out[rel] = { name: mod.apps[0].name, env: mod.apps[0].env };
+        }
+        console.log(JSON.stringify(out));
+        `,
+        JSON.stringify(configs),
+      ],
+      { env: runtimeEnv },
+    );
+    expect(res.code, res.stderr).toBe(0);
+    const loaded = JSON.parse(res.stdout) as Record<
+      string,
+      { name: string; env: Record<string, string> }
+    >;
+    expect(loaded['infra/grasp.ecosystem.config.cjs'].name).toBe('napplet-grasp');
+    expect(loaded['infra/grasp.ecosystem.config.cjs'].env.NGIT_DOMAIN).toBe('git.napplet.soy');
+    expect(loaded['infra/catalog.ecosystem.config.cjs'].env.SPACE_CVM_PUBKEY).toBe('a'.repeat(64));
+    expect(loaded['infra/catalog.ecosystem.config.cjs'].env.SPACE_SITE_ORIGIN).toBe(
+      'https://napplet.soy',
+    );
+    expect(loaded['infra/relay.ecosystem.config.cjs'].env.SPACE_SERVICE_URL).toBe(
+      'https://relay.napplet.soy',
+    );
+    expect(loaded['infra/blossom.ecosystem.config.cjs'].env.SPACE_BLOSSOM_ORIGIN).toBe(
+      'https://blossom.napplet.soy',
+    );
+    expect(loaded['infra/indexer.ecosystem.config.cjs'].env.SPACE_INDEX_RELAYS).toContain(
+      'ws://127.0.0.1:19347/relay',
+    );
+  });
 });
 
 describe('scripts/deploy-smoke.ts', () => {
@@ -865,6 +1061,7 @@ describe('scripts/deploy-smoke.ts', () => {
   test('fails loudly when /internal/ssr/contract leaks 200, catalog.status !== "ok", XFF is accepted, or /%00 leaks Bun HTML', async () => {
     expect(hasBunDebugHtmlLeak('Invalid path')).toBe(false);
     expect(hasBunDebugHtmlLeak('<html><body>URIError: bad</body></html>')).toBe(true);
+    expect(hasBunDebugHtmlLeak('__bunfallback error page')).toBe(true);
 
     // 1. Edge leaks /internal/ssr/contract -> 200
     const leakStack = startMockStack({ leakEdgeInternal: true });
@@ -945,6 +1142,8 @@ describe('scripts/deploy-remote.sh --sync-cli-downloads', () => {
       'soyli-linux-x64.tar.gz': 'mock-linux-x64-archive-bytes',
     };
     let tamperLinuxX64 = false;
+    let duplicateSumsEntry = false;
+    let swapSha256Filename = false;
 
     const releaseServer = Bun.serve({
       hostname: '127.0.0.1',
@@ -956,6 +1155,9 @@ describe('scripts/deploy-remote.sh --sync-cli-downloads', () => {
         const file = pathname.slice(prefix.length);
         if (file === 'SHA256SUMS') {
           const lines = Object.entries(assets).map(([name, body]) => `${sha256Hex(body)}  ${name}`);
+          if (duplicateSumsEntry) {
+            lines.push(`${sha256Hex(assets['soyli-linux-x64.tar.gz'])}  soyli-linux-x64.tar.gz`);
+          }
           return new Response(`${lines.join('\n')}\n`);
         }
         if (file in assets) {
@@ -966,6 +1168,12 @@ describe('scripts/deploy-remote.sh --sync-cli-downloads', () => {
         if (file.endsWith('.sha256')) {
           const base = file.slice(0, -'.sha256'.length);
           if (base in assets) {
+            if (swapSha256Filename && base === 'soyli-linux-x64.tar.gz') {
+              // Valid checksum line for a DIFFERENT tarball in staging -> must still be rejected!
+              return new Response(
+                `${sha256Hex(assets['soyli-darwin-arm64.tar.gz'])}  soyli-darwin-arm64.tar.gz\n`,
+              );
+            }
             return new Response(`${sha256Hex(assets[base])}  ${base}\n`);
           }
         }
@@ -1009,6 +1217,39 @@ describe('scripts/deploy-remote.sh --sync-cli-downloads', () => {
       expect(readFileSync(join(cliDir, '0.36.0/soyli-linux-x64.tar.gz'), 'utf8')).toBe(
         assets['soyli-linux-x64.tar.gz'],
       );
+      tamperLinuxX64 = false;
+
+      // Duplicate SHA256SUMS entry MUST be rejected
+      duplicateSumsEntry = true;
+      const dupRes = await runCmd([
+        'bash',
+        'scripts/deploy-remote.sh',
+        '--sync-cli-downloads',
+        '0.36.0',
+        '--cli-download-dir',
+        cliDir,
+        '--soyli-release-base-url',
+        baseUrl,
+      ]);
+      expect(dupRes.code).not.toBe(0);
+      expect(dupRes.stderr).toContain('exactly one strict entry');
+      duplicateSumsEntry = false;
+
+      // Swapped .sha256 referencing another valid asset MUST be rejected
+      swapSha256Filename = true;
+      const swapRes = await runCmd([
+        'bash',
+        'scripts/deploy-remote.sh',
+        '--sync-cli-downloads',
+        '0.36.0',
+        '--cli-download-dir',
+        cliDir,
+        '--soyli-release-base-url',
+        baseUrl,
+      ]);
+      expect(swapRes.code).not.toBe(0);
+      expect(swapRes.stderr).toContain('does not match SHA256SUMS');
+      swapSha256Filename = false;
     } finally {
       releaseServer.stop(true);
       rmSync(work, { recursive: true, force: true });

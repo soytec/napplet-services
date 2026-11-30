@@ -8,6 +8,8 @@ set -Eeuo pipefail
 # symlinks atomically, restores & validates the previous Caddyfile snapshot if
 # present, reloads PM2 + systemd services, and runs scripts/deploy-smoke.ts.
 
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
 DEPLOY_ROOT="/opt/napplet-space"
 STATE_DIR="/var/lib/napplet-space"
 COMPONENT="all"
@@ -16,6 +18,7 @@ DRY_RUN=0
 SKIP_SERVICE_RELOAD=0
 SKIP_SMOKE=0
 CADDY_CONFIG=""
+HOST_CADDY_CONFIG=""
 CADDY_BIN=""
 PROXY_MODE=""
 CATALOG_URL=""
@@ -32,22 +35,23 @@ Usage:
   scripts/rollback.sh [options]
 
 Options:
-  --root <deploy-root>       Deployment root (default: /opt/napplet-space)
-  --state-dir <state-dir>    Service state root (default: /var/lib/napplet-space)
-  --component all|services|web  Component(s) to roll back (default: all)
-  --to <release-id>          Target release ID (default: component's `previous` symlink)
-  --dry-run                  Show planned rollback actions without mutating anything
-  --skip-service-reload      Switch symlinks & Caddyfile snapshot only (for isolated tests)
-  --skip-smoke               Skip post-rollback scripts/deploy-smoke.ts verification
-  --caddy-config <path>      Active Caddyfile path (default: /etc/napplet-space/Caddyfile)
-  --caddy-bin <path>         Caddy binary path for `caddy validate`
+  --root <deploy-root>           Deployment root (default: /opt/napplet-space)
+  --state-dir <state-dir>        Service state root (default: /var/lib/napplet-space)
+  --component all|services|web   Component(s) to roll back (default: all)
+  --to <release-id>              Target release ID (default: component's `previous` symlink)
+  --dry-run                      Show planned rollback actions without mutating anything
+  --skip-service-reload          Switch symlinks & Caddyfile snapshot only (for isolated tests)
+  --skip-smoke                   Skip post-rollback scripts/deploy-smoke.ts verification
+  --caddy-config <path>          Active Caddyfile path (default: /etc/napplet-space/Caddyfile)
+  --host-caddy-config <path>     Shared host Caddyfile path (default: /etc/caddy/Caddyfile)
+  --caddy-bin <path>             Caddy binary path for `caddy validate`
   --proxy-mode dedicated|shared  Caddy mode (default: read from shared/deploy-profile)
-  --catalog-url <url>        Catalog API URL for smoke check (default: http://127.0.0.1:19350)
-  --web-url <url>            Stateless web URL for smoke check (default: http://127.0.0.1:<web-port>)
-  --edge-url <url>           Optional public/edge URL for post-rollback smoke check
-  --edge-host <hostname>     Optional Host header for edge smoke probes
-  --bun-bin <path>           Explicit Bun binary path
-  -h, --help                 Show this help
+  --catalog-url <url>            Catalog API URL for smoke check (default: http://127.0.0.1:19350)
+  --web-url <url>                Stateless web URL for smoke check (default: http://127.0.0.1:<web-port>)
+  --edge-url <url>               Optional public/edge URL for post-rollback smoke check
+  --edge-host <hostname>         Optional Host header for edge smoke probes
+  --bun-bin <path>               Explicit Bun binary path
+  -h, --help                     Show this help
 EOF
 }
 
@@ -88,6 +92,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --caddy-config)
       CADDY_CONFIG="${2:?--caddy-config requires a path}"
+      shift 2
+      ;;
+    --host-caddy-config)
+      HOST_CADDY_CONFIG="${2:?--host-caddy-config requires a path}"
       shift 2
       ;;
     --caddy-bin)
@@ -280,6 +288,9 @@ fi
 if [[ -z "$CADDY_CONFIG" ]]; then
   CADDY_CONFIG="/etc/napplet-space/Caddyfile"
 fi
+if [[ -z "$HOST_CADDY_CONFIG" ]]; then
+  HOST_CADDY_CONFIG="/etc/caddy/Caddyfile"
+fi
 if [[ -z "$CATALOG_URL" ]]; then
   CATALOG_URL="http://127.0.0.1:$PROFILE_CATALOG_PORT"
 fi
@@ -291,6 +302,11 @@ CADDY_SNAPSHOT="$DEPLOY_ROOT/shared/Caddyfile.previous"
 HAS_CADDY_SNAPSHOT=0
 if [[ -f "$CADDY_SNAPSHOT" && ! -L "$CADDY_SNAPSHOT" ]]; then
   HAS_CADDY_SNAPSHOT=1
+fi
+CADDY_HOST_SNAPSHOT="$DEPLOY_ROOT/shared/Caddyfile.host.previous"
+HAS_CADDY_HOST_SNAPSHOT=0
+if [[ -f "$CADDY_HOST_SNAPSHOT" && ! -L "$CADDY_HOST_SNAPSHOT" ]]; then
+  HAS_CADDY_HOST_SNAPSHOT=1
 fi
 
 resolve_caddy_bin() {
@@ -310,16 +326,72 @@ resolve_caddy_bin() {
 
 resolve_caddy_bin
 
+find_deploy_caddy_script() {
+  local candidate
+  for candidate in \
+    "${SERVICES_TARGET:+$SERVICES_TARGET/scripts/deploy-caddy.ts}" \
+    "$DEPLOY_ROOT/releases/services/current/scripts/deploy-caddy.ts" \
+    "$SCRIPT_DIR/deploy-caddy.ts"
+  do
+    if [[ -n "$candidate" && -f "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+SHARED_MERGE_TMP=""
+cleanup_rollback_tmp() {
+  if [[ -n "${SHARED_MERGE_TMP:-}" && -f "$SHARED_MERGE_TMP" ]]; then
+    rm -f "$SHARED_MERGE_TMP"
+  fi
+}
+trap cleanup_rollback_tmp EXIT
+
 # Phase 2: Validate previous Caddyfile snapshot BEFORE touching symlinks or live config.
-if [[ "$HAS_CADDY_SNAPSHOT" -eq 1 ]]; then
+# In shared mode, validate the MERGED host Caddyfile (not only the fragment).
+if [[ "$HAS_CADDY_SNAPSHOT" -eq 1 || ( "$PROXY_MODE" == "shared" && "$HAS_CADDY_HOST_SNAPSHOT" -eq 1 ) ]]; then
   if [[ -n "$CADDY_BIN" ]]; then
     if [[ "$DRY_RUN" -eq 1 ]]; then
-      printf '[dry-run] Would validate Caddyfile snapshot %s with %s\n' "$CADDY_SNAPSHOT" "$CADDY_BIN"
+      if [[ "$PROXY_MODE" == "shared" ]]; then
+        printf '[dry-run] Would validate merged shared Caddy config (%s + %s) with %s\n' \
+          "$HOST_CADDY_CONFIG" "$CADDY_SNAPSHOT" "$CADDY_BIN"
+      else
+        printf '[dry-run] Would validate Caddyfile snapshot %s with %s\n' "$CADDY_SNAPSHOT" "$CADDY_BIN"
+      fi
+    elif [[ "$PROXY_MODE" == "shared" ]]; then
+      if [[ "$HAS_CADDY_SNAPSHOT" -eq 1 ]]; then
+        host_base=""
+        if [[ -f "$HOST_CADDY_CONFIG" && ! -L "$HOST_CADDY_CONFIG" ]]; then
+          host_base="$HOST_CADDY_CONFIG"
+        elif [[ "$HAS_CADDY_HOST_SNAPSHOT" -eq 1 ]]; then
+          host_base="$CADDY_HOST_SNAPSHOT"
+        fi
+        if [[ -n "$host_base" ]]; then
+          caddy_helper=$(find_deploy_caddy_script) || die "Shared Caddy rollback validation requires scripts/deploy-caddy.ts."
+          [[ -n "$BUN_BIN" ]] || die "Shared Caddy rollback validation requires bun."
+          SHARED_MERGE_TMP="$(dirname "$host_base")/.napplet-rollback-check-$$"
+          "$BUN_BIN" "$caddy_helper" \
+            --merge-host "$host_base" \
+            --fragment "$CADDY_CONFIG" \
+            --candidate "$CADDY_SNAPSHOT" \
+            --host-output "$SHARED_MERGE_TMP"
+          "$CADDY_BIN" validate --config "$SHARED_MERGE_TMP" --adapter caddyfile >/dev/null
+          rm -f "$SHARED_MERGE_TMP"
+          SHARED_MERGE_TMP=""
+        else
+          "$CADDY_BIN" validate --config "$CADDY_SNAPSHOT" --adapter caddyfile >/dev/null
+        fi
+      else
+        # No prior fragment existed (initial shared deploy failed): validate host snapshot directly.
+        "$CADDY_BIN" validate --config "$CADDY_HOST_SNAPSHOT" --adapter caddyfile >/dev/null
+      fi
     else
       "$CADDY_BIN" validate --config "$CADDY_SNAPSHOT" --adapter caddyfile >/dev/null
     fi
   elif [[ "$SKIP_SERVICE_RELOAD" -eq 0 && "$DRY_RUN" -eq 0 ]]; then
-    die "Caddyfile snapshot exists ($CADDY_SNAPSHOT), but caddy binary was not found to validate it."
+    die "Caddyfile snapshot exists, but caddy binary was not found to validate it."
   fi
 fi
 
@@ -336,6 +408,10 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   if [[ "$HAS_CADDY_SNAPSHOT" -eq 1 ]]; then
     printf '[dry-run] Restore Caddyfile snapshot %s -> %s (mode=%s)\n' \
       "$CADDY_SNAPSHOT" "$CADDY_CONFIG" "$PROXY_MODE"
+  fi
+  if [[ "$PROXY_MODE" == "shared" && "$HAS_CADDY_HOST_SNAPSHOT" -eq 1 ]]; then
+    printf '[dry-run] Shared host Caddyfile snapshot available at %s (target: %s)\n' \
+      "$CADDY_HOST_SNAPSHOT" "$HOST_CADDY_CONFIG"
   fi
   if [[ "$SKIP_SERVICE_RELOAD" -eq 0 ]]; then
     printf '[dry-run] Reload PM2 + systemd units for component=%s and run scripts/deploy-smoke.ts\n' "$COMPONENT"
@@ -364,14 +440,32 @@ if [[ -n "$WEB_TARGET" ]]; then
   printf 'Rolled back web -> %s\n' "$(basename "$WEB_TARGET")"
 fi
 
-# Phase 4: Restore previous Caddyfile snapshot if present.
+# Phase 4: Restore previous Caddyfile snapshot(s) if present.
+CADDY_RESTORED=0
 if [[ "$HAS_CADDY_SNAPSHOT" -eq 1 ]]; then
   if [[ "$SKIP_SERVICE_RELOAD" -eq 0 || "$CADDY_CONFIG" != "/etc/napplet-space/Caddyfile" ]]; then
     mkdir -p "$(dirname "$CADDY_CONFIG")"
     cp "$CADDY_SNAPSHOT" "${CADDY_CONFIG}.rollback.$$"
     chmod 644 "${CADDY_CONFIG}.rollback.$$"
     mv -f "${CADDY_CONFIG}.rollback.$$" "$CADDY_CONFIG"
+    CADDY_RESTORED=1
     printf 'Restored Caddyfile snapshot -> %s\n' "$CADDY_CONFIG"
+  fi
+fi
+
+if [[ "$PROXY_MODE" == "shared" && "$HAS_CADDY_HOST_SNAPSHOT" -eq 1 ]]; then
+  if [[ "$SKIP_SERVICE_RELOAD" -eq 0 || "$HOST_CADDY_CONFIG" != "/etc/caddy/Caddyfile" ]]; then
+    if [[ "$HAS_CADDY_SNAPSHOT" -eq 0 ]] || { [[ -f "$HOST_CADDY_CONFIG" ]] && ! grep -Fxq "import $CADDY_CONFIG" "$HOST_CADDY_CONFIG"; }; then
+      mkdir -p "$(dirname "$HOST_CADDY_CONFIG")"
+      cp "$CADDY_HOST_SNAPSHOT" "${HOST_CADDY_CONFIG}.rollback.$$"
+      chmod 644 "${HOST_CADDY_CONFIG}.rollback.$$"
+      mv -f "${HOST_CADDY_CONFIG}.rollback.$$" "$HOST_CADDY_CONFIG"
+      if [[ "$HAS_CADDY_SNAPSHOT" -eq 0 ]]; then
+        rm -f "$CADDY_CONFIG"
+      fi
+      CADDY_RESTORED=1
+      printf 'Restored shared host Caddyfile snapshot -> %s\n' "$HOST_CADDY_CONFIG"
+    fi
   fi
 fi
 
@@ -430,56 +524,104 @@ release_bun_for() {
   fi
 }
 
+# Load non-secret persisted topology env first, then operator server.env overrides/secrets.
+if [[ -f "$DEPLOY_ROOT/shared/runtime.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$DEPLOY_ROOT/shared/runtime.env"
+  set +a
+fi
 if [[ -f "$DEPLOY_ROOT/shared/server.env" ]]; then
   set -a
   # shellcheck disable=SC1091
   source "$DEPLOY_ROOT/shared/server.env"
   set +a
 fi
+if [[ -z "${SPACE_ADMIN_PUBKEYS:-}" && -f "$DEPLOY_ROOT/shared/admin-pubkeys" ]]; then
+  SPACE_ADMIN_PUBKEYS=$(cat "$DEPLOY_ROOT/shared/admin-pubkeys")
+  export SPACE_ADMIN_PUBKEYS
+fi
 
 if [[ -n "$SERVICES_TARGET" ]]; then
   svc_bun=$(release_bun_for "$SERVICES_TARGET")
   svc_id=$(basename "$SERVICES_TARGET")
+  site_domain="${SPACE_DOMAIN:-napplet.soy}"
 
   if [[ -f "$SERVICES_TARGET/infra/relay.ecosystem.config.cjs" && -x "$SERVICES_TARGET/bin/napplet-relay" ]]; then
     pm2_run delete napplet-relay || true
     pm2_start_env \
+      "SPACE_SERVICE_PREFIX=napplet" \
       "SPACE_RELEASE_DIR=$SERVICES_TARGET" "SPACE_RELEASE_ID=$svc_id" \
-      "SPACE_RELAY_BIN=$SERVICES_TARGET/bin/napplet-relay" "SPACE_RELAY_DATA=$STATE_DIR/relay" \
+      "SPACE_RELAY_BIN=$SERVICES_TARGET/bin/napplet-relay" \
+      "SPACE_RELAY_DATA=$STATE_DIR/relay" \
+      "SPACE_RELAY_BIND=${SPACE_RELAY_BIND:-127.0.0.1:19347}" \
+      "SPACE_RELAY_CVM_BIND=${SPACE_RELAY_CVM_BIND:-127.0.0.1:19351}" \
+      "SPACE_RELAY_ORIGIN=${SPACE_RELAY_ORIGIN:-https://$site_domain/relay}" \
+      "SPACE_RELAY_ALIASES=${SPACE_RELAY_ALIASES:-https://$site_domain/relay}" \
+      "SPACE_RELAY_INSTANCE=${SPACE_RELAY_INSTANCE:-$site_domain}" \
       "SPACE_MODERATION_FILE=${SPACE_MODERATION_FILE:-$STATE_DIR/moderation/policy.json}" \
       -- "$SERVICES_TARGET/infra/relay.ecosystem.config.cjs" --update-env
   fi
   if [[ -f "$SERVICES_TARGET/infra/blossom.ecosystem.config.cjs" && -f "$SERVICES_TARGET/bin/blossom.js" ]]; then
     pm2_run delete napplet-blossom || true
     pm2_start_env \
-      "BUN_BIN=$svc_bun" "SPACE_RELEASE_DIR=$SERVICES_TARGET" "SPACE_RELEASE_ID=$svc_id" \
-      "SPACE_BLOSSOM_BUNDLE=$SERVICES_TARGET/bin/blossom.js" "SPACE_BLOSSOM_DATA=$STATE_DIR/blossom" \
+      "BUN_BIN=$svc_bun" "SPACE_SERVICE_PREFIX=napplet" \
+      "SPACE_RELEASE_DIR=$SERVICES_TARGET" "SPACE_RELEASE_ID=$svc_id" \
+      "SPACE_BLOSSOM_PORT=${SPACE_BLOSSOM_PORT:-19348}" \
+      "SPACE_BLOSSOM_BUNDLE=$SERVICES_TARGET/bin/blossom.js" \
+      "SPACE_BLOSSOM_DATA=$STATE_DIR/blossom" \
+      "SPACE_BLOSSOM_ORIGIN=${SPACE_BLOSSOM_ORIGIN:-https://blossom.$site_domain}" \
+      "SPACE_BLOSSOM_LOCAL=0" \
+      "SPACE_BLOSSOM_INSTANCE=${SPACE_BLOSSOM_INSTANCE:-$site_domain}" \
       "SPACE_MODERATION_FILE=${SPACE_MODERATION_FILE:-$STATE_DIR/moderation/policy.json}" \
       -- "$SERVICES_TARGET/infra/blossom.ecosystem.config.cjs" --update-env
   fi
   if [[ -f "$SERVICES_TARGET/infra/grasp.ecosystem.config.cjs" && -x "$SERVICES_TARGET/bin/ngit-grasp" ]]; then
+    grasp_origin="${SPACE_GRASP_ORIGIN:-https://git.$site_domain}"
     pm2_run delete napplet-grasp || true
     pm2_start_env \
+      "SPACE_SERVICE_PREFIX=napplet" \
       "SPACE_RELEASE_DIR=$SERVICES_TARGET" "SPACE_RELEASE_ID=$svc_id" \
-      "SPACE_GRASP_BIN=$SERVICES_TARGET/bin/ngit-grasp" "SPACE_GRASP_DATA=$STATE_DIR/grasp" \
+      "SPACE_GRASP_BIN=$SERVICES_TARGET/bin/ngit-grasp" \
+      "SPACE_GRASP_DATA=$STATE_DIR/grasp" \
+      "SPACE_GRASP_ORIGIN=$grasp_origin" \
+      "SPACE_GRASP_LOCAL=0" \
+      "SPACE_GRASP_INSTANCE=${SPACE_GRASP_INSTANCE:-$site_domain}" \
+      "SPACE_GRASP_BIND=${SPACE_GRASP_BIND:-127.0.0.1:19349}" \
       -- "$SERVICES_TARGET/infra/grasp.ecosystem.config.cjs" --update-env
   fi
   if [[ -f "$SERVICES_TARGET/infra/indexer.ecosystem.config.cjs" ]]; then
     pm2_run delete napplet-indexer || true
     pm2_start_env \
-      "BUN_BIN=$svc_bun" "SPACE_RELEASE_DIR=$SERVICES_TARGET" "SPACE_RELEASE_ID=$svc_id" \
+      "BUN_BIN=$svc_bun" "SPACE_SERVICE_PREFIX=napplet" \
+      "SPACE_RELEASE_DIR=$SERVICES_TARGET" "SPACE_RELEASE_ID=$svc_id" \
       "SPACE_INDEX_DIR=${SPACE_INDEX_DIR:-$STATE_DIR/index}" \
+      "SPACE_INDEX_RELAYS=${SPACE_INDEX_RELAYS:-}" \
+      "SPACE_INDEX_HINTS=${SPACE_INDEX_HINTS:-}" \
+      "SPACE_INDEX_LOCAL_BLOSSOM=${SPACE_INDEX_LOCAL_BLOSSOM:-}" \
       "SPACE_MODERATION_FILE=${SPACE_MODERATION_FILE:-$STATE_DIR/moderation/policy.json}" \
       -- "$SERVICES_TARGET/infra/indexer.ecosystem.config.cjs" --update-env
   fi
   if [[ -f "$SERVICES_TARGET/infra/catalog.ecosystem.config.cjs" ]]; then
     pm2_run delete napplet-catalog || true
     pm2_start_env \
-      "BUN_BIN=$svc_bun" "SPACE_RELEASE_DIR=$SERVICES_TARGET" "SPACE_RELEASE_ID=$svc_id" \
-      "SPACE_CATALOG_PORT=$PROFILE_CATALOG_PORT" \
-      "SPACE_INDEX_DIR=${SPACE_INDEX_DIR:-$STATE_DIR/index}" \
-      "SPACE_COMMUNITY_DIR=${SPACE_COMMUNITY_DIR:-$STATE_DIR/community}" \
+      "BUN_BIN=$svc_bun" "SPACE_SERVICE_PREFIX=napplet" \
+      "SPACE_RELEASE_DIR=$SERVICES_TARGET" "SPACE_RELEASE_ID=$svc_id" \
+      "SPACE_CATALOG_HOST=${SPACE_CATALOG_HOST:-127.0.0.1}" \
+      "SPACE_CATALOG_PORT=${SPACE_CATALOG_PORT:-$PROFILE_CATALOG_PORT}" \
+      "SPACE_SITE_ORIGIN=${SPACE_SITE_ORIGIN:-https://$site_domain}" \
+      "SPACE_BLOSSOM_ORIGIN=${SPACE_BLOSSOM_ORIGIN:-https://blossom.$site_domain}" \
       "SPACE_MODERATION_FILE=${SPACE_MODERATION_FILE:-$STATE_DIR/moderation/policy.json}" \
+      "SPACE_ADMIN_PUBKEYS=${SPACE_ADMIN_PUBKEYS:-}" \
+      "SPACE_INDEX_DIR=${SPACE_INDEX_DIR:-$STATE_DIR/index}" \
+      "SPACE_INDEX_RELAYS=${SPACE_INDEX_RELAYS:-}" \
+      "SPACE_INDEX_HINTS=${SPACE_INDEX_HINTS:-}" \
+      "SPACE_COMMUNITY_DIR=${SPACE_COMMUNITY_DIR:-$STATE_DIR/community}" \
+      "SPACE_CVM_PUBKEY=${SPACE_CVM_PUBKEY:-}" \
+      "SPACE_CVM_RELAYS=${SPACE_CVM_RELAYS:-}" \
+      "SPACE_CVM_PUBLIC_RELAYS=${SPACE_CVM_PUBLIC_RELAYS:-}" \
+      "SPACE_CLI_DOWNLOAD_DIR=${SPACE_CLI_DOWNLOAD_DIR:-$DEPLOY_ROOT/downloads/cli}" \
+      "SPACE_PUBLICDEV=0" \
       -- "$SERVICES_TARGET/infra/catalog.ecosystem.config.cjs" --update-env
   fi
   if [[ -f "$SERVICES_TARGET/infra/cvm.ecosystem.config.cjs" && -n "${SPACE_CVM_RELAYS:-}" ]]; then
@@ -489,6 +631,9 @@ if [[ -n "$SERVICES_TARGET" ]]; then
       "SPACE_CVM_KEY_PATH=${SPACE_CVM_KEY_PATH:-$STATE_DIR/cvm/identity}" \
       "SPACE_CVM_DATA_PATH=${SPACE_CVM_DATA_PATH:-$STATE_DIR/cvm/boards.sqlite}" \
       "SPACE_CVM_RELAYS=$SPACE_CVM_RELAYS" \
+      "SPACE_CVM_PUBLIC_RELAYS=${SPACE_CVM_PUBLIC_RELAYS:-$SPACE_CVM_RELAYS}" \
+      "SPACE_CVM_ANNOUNCE=${SPACE_CVM_ANNOUNCE:-1}" \
+      "SPACE_DYNAMIC_ENABLED=${SPACE_DYNAMIC_ENABLED:-0}" \
       -- "$SERVICES_TARGET/infra/cvm.ecosystem.config.cjs" --update-env
   fi
   if [[ -f "$SERVICES_TARGET/infra/builder-cvm.ecosystem.config.cjs" && -n "${BUILDER_CVM_RELAYS:-}" ]]; then
@@ -498,6 +643,10 @@ if [[ -n "$SERVICES_TARGET" ]]; then
       "BUILDER_CVM_KEY_PATH=${BUILDER_CVM_KEY_PATH:-$STATE_DIR/builder-cvm/identity}" \
       "BUILDER_CVM_DATA_PATH=${BUILDER_CVM_DATA_PATH:-$STATE_DIR/builder-cvm/builder.sqlite}" \
       "BUILDER_CVM_RELAYS=$BUILDER_CVM_RELAYS" \
+      "BUILDER_CVM_PUBLIC_RELAYS=${BUILDER_CVM_PUBLIC_RELAYS:-$BUILDER_CVM_RELAYS}" \
+      "BUILDER_CVM_PUBLICATION_RELAYS=${BUILDER_CVM_PUBLICATION_RELAYS:-$BUILDER_CVM_RELAYS}" \
+      "BUILDER_CVM_BLOSSOM_SERVERS=${BUILDER_CVM_BLOSSOM_SERVERS:-https://blossom.$site_domain}" \
+      "BUILDER_CVM_ANNOUNCE=${BUILDER_CVM_ANNOUNCE:-0}" \
       -- "$SERVICES_TARGET/infra/builder-cvm.ecosystem.config.cjs" --update-env
   fi
   if [[ -f /etc/napplet-space/studio.json && -f "$SERVICES_TARGET/infra/studio.service" ]]; then
@@ -513,36 +662,55 @@ if [[ -n "$WEB_TARGET" ]]; then
     pm2_run delete napplet-web || true
     pm2_start_env \
       "BUN_BIN=$web_bun" "SPACE_RELEASE_DIR=$WEB_TARGET" "SPACE_RELEASE_ID=$web_id" \
-      "PORT=$PROFILE_WEB_PORT" "SPACE_CATALOG_URL=$CATALOG_URL" \
+      "PORT=${SPACE_WEB_PORT:-$PROFILE_WEB_PORT}" "SPACE_CATALOG_URL=$CATALOG_URL" \
       -- "$WEB_TARGET/infra/ecosystem.config.cjs" --update-env
   fi
 fi
 
 pm2_run save --force || true
 
-if [[ "$HAS_CADDY_SNAPSHOT" -eq 1 ]]; then
+if [[ "$CADDY_RESTORED" -eq 1 ]]; then
   if [[ "$PROXY_MODE" == "shared" ]]; then
+    if [[ -n "$CADDY_BIN" && -f "$HOST_CADDY_CONFIG" ]]; then
+      "$CADDY_BIN" validate --config "$HOST_CADDY_CONFIG" --adapter caddyfile >/dev/null
+    fi
     systemctl reload caddy
   else
     systemctl reload napplet-space-caddy
   fi
 fi
 
-# Phase 6: Wait for listeners & run post-rollback smoke verification.
+# Phase 6: Wait for active listeners & run post-rollback smoke verification.
 if [[ "$SKIP_SMOKE" -eq 0 ]]; then
-  wait_http_ready "$CATALOG_URL/api/health" "catalog-api"
-  wait_http_ready "$WEB_URL/api/health" "napplet-web"
+  has_services_active=0
+  has_web_active=0
+  if [[ -n "$SERVICES_TARGET" || -L "$DEPLOY_ROOT/releases/services/current" ]]; then
+    has_services_active=1
+  fi
+  if [[ -n "$WEB_TARGET" || -L "$DEPLOY_ROOT/releases/web/current" ]]; then
+    has_web_active=1
+  fi
+
+  smoke_args=()
+  if [[ "$has_services_active" -eq 1 ]]; then
+    wait_http_ready "$CATALOG_URL/api/health" "catalog-api"
+    smoke_args+=(--catalog-url "$CATALOG_URL")
+  fi
+  if [[ "$has_web_active" -eq 1 ]]; then
+    wait_http_ready "$WEB_URL/api/health" "napplet-web"
+    smoke_args+=(--web-url "$WEB_URL")
+  fi
+  if [[ -n "$EDGE_URL" && "$has_web_active" -eq 1 ]]; then
+    smoke_args+=(--edge-url "$EDGE_URL")
+  fi
+  if [[ -n "$EDGE_HOST" ]]; then
+    smoke_args+=(--edge-host "$EDGE_HOST")
+  fi
+
   smoke_dir="${SERVICES_TARGET:-$DEPLOY_ROOT/releases/services/current}"
   smoke_script="$smoke_dir/scripts/deploy-smoke.ts"
   smoke_bun=$(release_bun_for "$smoke_dir")
-  if [[ -f "$smoke_script" ]]; then
-    smoke_args=(--catalog-url "$CATALOG_URL" --web-url "$WEB_URL")
-    if [[ -n "$EDGE_URL" ]]; then
-      smoke_args+=(--edge-url "$EDGE_URL")
-    fi
-    if [[ -n "$EDGE_HOST" ]]; then
-      smoke_args+=(--edge-host "$EDGE_HOST")
-    fi
+  if [[ -f "$smoke_script" && "${#smoke_args[@]}" -gt 0 ]]; then
     "$smoke_bun" "$smoke_script" "${smoke_args[@]}"
   fi
 fi

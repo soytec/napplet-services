@@ -30,6 +30,7 @@ const BUN_DEBUG_LEAK_PATTERNS = [
   /<html\b/i,
   /bun-error/i,
   /bun\.serve/i,
+  /__bunfallback/i,
   /\bat\s+\S+\s+\([^)]*\.(?:ts|js):\d+:\d+\)/i,
   /\b(?:URIError|TypeError|ReferenceError|SyntaxError):/,
   /apps\/web\/server\.ts/i,

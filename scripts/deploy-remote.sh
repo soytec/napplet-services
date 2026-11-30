@@ -18,6 +18,7 @@ COMPONENT="all"
 RELEASE_ID=""
 DEPLOY_ROOT="/opt/napplet-space"
 STATE_DIR="/var/lib/napplet-space"
+STUDIO_DIR=""
 BACKUP_ROOT="/var/backups/napplet-space"
 SERVICES_ARCHIVE=""
 WEB_ARCHIVE=""
@@ -53,6 +54,7 @@ Options:
   --release-id <id>               Release ID (default: UTC timestamp + pid)
   --root <deploy-root>            Deployment root (default: /opt/napplet-space)
   --state-dir <state-dir>         Persistent service state root (default: /var/lib/napplet-space)
+  --studio-dir <dir>              Hosted Studio data dir for pre-cutover backup (default: /var/lib/napplet-studio/data if present)
   --backup-root <dir>             Backup output root (default: /var/backups/napplet-space)
   --services-archive <path>       Tarball of soytec/napplet-services release
   --web-archive <path>            Tarball of soytec/napplet-soy release
@@ -90,6 +92,7 @@ while [[ $# -gt 0 ]]; do
     --release-id) RELEASE_ID="${2:?--release-id requires a value}"; shift 2 ;;
     --root) DEPLOY_ROOT="${2:?--root requires a path}"; shift 2 ;;
     --state-dir) STATE_DIR="${2:?--state-dir requires a path}"; shift 2 ;;
+    --studio-dir) STUDIO_DIR="${2:?--studio-dir requires a path}"; shift 2 ;;
     --backup-root) BACKUP_ROOT="${2:?--backup-root requires a path}"; shift 2 ;;
     --services-archive) SERVICES_ARCHIVE="${2:?--services-archive requires a path}"; shift 2 ;;
     --web-archive) WEB_ARCHIVE="${2:?--web-archive requires a path}"; shift 2 ;;
@@ -151,7 +154,7 @@ sync_cli_downloads() {
     http://127.0.0.1:*|http://localhost:*) proto_opt="=https,http" ;;
   esac
 
-  curl -fsSL --proto "$proto_opt" --max-time 60 "$base_url/SHA256SUMS" -o "$staging/SHA256SUMS"
+  curl -fsSL --proto "$proto_opt" --proto-redir "$proto_opt" --max-time 60 "$base_url/SHA256SUMS" -o "$staging/SHA256SUMS"
 
   local assets=(
     "soyli-darwin-arm64.tar.gz"
@@ -160,17 +163,27 @@ sync_cli_downloads() {
     "soyli-linux-x64.tar.gz"
   )
   : > "$staging/SHA256SUMS.selected"
-  local asset
+  local asset matched_lines matched_count expected_line sha_file_line
   for asset in "${assets[@]}"; do
-    curl -fsSL --proto "$proto_opt" --max-time 300 "$base_url/$asset" -o "$staging/$asset"
-    curl -fsSL --proto "$proto_opt" --max-time 60 "$base_url/$asset.sha256" -o "$staging/$asset.sha256"
-    awk -v target="$asset" '$2 == target {print}' "$staging/SHA256SUMS" >> "$staging/SHA256SUMS.selected"
-  done
+    curl -fsSL --proto "$proto_opt" --proto-redir "$proto_opt" --max-time 300 "$base_url/$asset" -o "$staging/$asset"
+    curl -fsSL --proto "$proto_opt" --proto-redir "$proto_opt" --max-time 60 "$base_url/$asset.sha256" -o "$staging/$asset.sha256"
 
-  local expected_count="${#assets[@]}"
-  local found_count
-  found_count=$(wc -l < "$staging/SHA256SUMS.selected" | tr -d '[:space:]')
-  [[ "$found_count" -eq "$expected_count" ]] || die "SHA256SUMS missing expected soyLI archive entries ($found_count/$expected_count)."
+    # Require exactly one strict `<64-hex>  <asset>` entry in SHA256SUMS (mawk/gawk/BSD-awk portable).
+    matched_lines=$(awk -v target="$asset" '
+      length($0) == 66 + length(target) &&
+      substr($0, 65, 2) == "  " &&
+      substr($0, 67) == target &&
+      substr($0, 1, 64) ~ /^[a-f0-9]+$/ { print }
+    ' "$staging/SHA256SUMS")
+    matched_count=$(printf '%s\n' "$matched_lines" | sed '/^$/d' | wc -l | tr -d '[:space:]')
+    [[ "$matched_count" -eq 1 ]] || die "SHA256SUMS must contain exactly one strict entry for $asset (found $matched_count)."
+    expected_line="$matched_lines"
+    printf '%s\n' "$expected_line" >> "$staging/SHA256SUMS.selected"
+
+    # Require per-archive .sha256 to match that exact `<64-hex>  <asset>` line (prevents filename swaps).
+    sha_file_line=$(tr -d '\r' < "$staging/$asset.sha256" | sed '/^$/d')
+    [[ "$sha_file_line" == "$expected_line" ]] || die "$asset.sha256 does not match SHA256SUMS entry for $asset."
+  done
 
   # Verify tarballs against release SHA256SUMS AND verify per-archive .sha256 files match.
   verify_sha256_file "$staging" "SHA256SUMS.selected"
@@ -224,15 +237,15 @@ fi
 [[ "$RELEASE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || die "Invalid --release-id \"$RELEASE_ID\"."
 
 validate_port() {
-  local label=$1 val=$2
-  [[ "$val" =~ ^[0-9]{4,5}$ && "$val" -ge 1024 && "$val" -le 65534 ]] || die "Invalid $label port: $val"
+  local label=$1 val=$2 max_port=${3:-65534}
+  [[ "$val" =~ ^[0-9]{4,5}$ && "$val" -ge 1024 && "$val" -le "$max_port" ]] || die "Invalid $label port: $val (expected 1024..$max_port)"
 }
-validate_port "web" "$WEB_PORT"
-validate_port "catalog" "$CATALOG_PORT"
-validate_port "studio" "$STUDIO_PORT"
-validate_port "relay" "$RELAY_PORT"
-validate_port "blossom" "$BLOSSOM_PORT"
-validate_port "grasp" "$GRASP_PORT"
+validate_port "web" "$WEB_PORT" 65534
+validate_port "catalog" "$CATALOG_PORT" 65435
+validate_port "studio" "$STUDIO_PORT" 65535
+validate_port "relay" "$RELAY_PORT" 65535
+validate_port "blossom" "$BLOSSOM_PORT" 65535
+validate_port "grasp" "$GRASP_PORT" 65535
 
 [[ "$DOMAIN" =~ ^[a-z0-9][a-z0-9.-]+\.[a-z]{2,63}$ ]] || die "Invalid --domain: $DOMAIN"
 if [[ -z "$BLOSSOM_DOMAIN" ]]; then BLOSSOM_DOMAIN="blossom.$DOMAIN"; fi
@@ -541,15 +554,29 @@ fi
 PREVIOUS_SERVICES=$("$BUN_BIN" "$ACTIVE_SERVICES_DIR/scripts/deploy-state.ts" previous "$DEPLOY_ROOT/releases/services/current")
 PREVIOUS_WEB=$("$BUN_BIN" "$ACTIVE_SERVICES_DIR/scripts/deploy-state.ts" previous "$DEPLOY_ROOT/releases/web/current")
 
+# Resolve Hosted Studio data dir for pre-cutover backups.
+if [[ -z "$STUDIO_DIR" ]]; then
+  if [[ "$STATE_DIR" == "/var/lib/napplet-space" && -d "/var/lib/napplet-studio/data" ]]; then
+    STUDIO_DIR="/var/lib/napplet-studio/data"
+  elif [[ -d "$STATE_DIR/studio" ]]; then
+    STUDIO_DIR="$STATE_DIR/studio"
+  fi
+fi
+
 # Pre-cutover verified hot SQLite backup before building/activating.
 if [[ "$SKIP_BACKUP" -eq 0 ]]; then
-  if [[ -n "$PREVIOUS_SERVICES" || -f "$STATE_DIR/index/catalog.sqlite" || -f "$STATE_DIR/community/community.sqlite" ]]; then
+  if [[ -n "$PREVIOUS_SERVICES" || -f "$STATE_DIR/index/catalog.sqlite" || -f "$STATE_DIR/community/community.sqlite" || ( -n "$STUDIO_DIR" && -d "$STUDIO_DIR" ) ]]; then
     pre_backup_dir="$BACKUP_ROOT/pre-deploy-$RELEASE_ID"
-    bash "$ACTIVE_SERVICES_DIR/scripts/backup.sh" \
-      --state-dir "$STATE_DIR" \
-      --deploy-root "$DEPLOY_ROOT" \
-      --out-dir "$pre_backup_dir" \
+    backup_args=(
+      --state-dir "$STATE_DIR"
+      --deploy-root "$DEPLOY_ROOT"
+      --out-dir "$pre_backup_dir"
       --bun-bin "$BUN_BIN"
+    )
+    if [[ -n "$STUDIO_DIR" ]]; then
+      backup_args+=(--studio-dir "$STUDIO_DIR")
+    fi
+    bash "$ACTIVE_SERVICES_DIR/scripts/backup.sh" "${backup_args[@]}"
     bash "$ACTIVE_SERVICES_DIR/scripts/backup.sh" --verify "$pre_backup_dir" --bun-bin "$BUN_BIN"
   fi
 fi
@@ -615,6 +642,12 @@ CATALOG_SMOKE_PID=""
 WEB_SMOKE_PID=""
 ACTIVATED=0
 SHARED_CANDIDATE=""
+SHARED_PARENT_HASH=""
+SHARED_ACTIVE_HASH=""
+HOST_CADDY_MODIFIED=0
+FRAGMENT_CADDY_MODIFIED=0
+HAD_PREVIOUS_FRAGMENT=0
+[[ -f /etc/napplet-space/Caddyfile ]] && HAD_PREVIOUS_FRAGMENT=1
 
 stop_smoke_procs() {
   if [[ -n "$WEB_SMOKE_PID" ]]; then
@@ -626,6 +659,41 @@ stop_smoke_procs() {
     kill "$CATALOG_SMOKE_PID" 2>/dev/null || true
     wait "$CATALOG_SMOKE_PID" 2>/dev/null || true
     CATALOG_SMOKE_PID=""
+  fi
+}
+
+restore_initial_caddy_on_error() {
+  if [[ "$PROXY_MODE" == "shared" ]]; then
+    if [[ "$HOST_CADDY_MODIFIED" -eq 1 && -f "$DEPLOY_ROOT/shared/Caddyfile.host.previous" ]]; then
+      local live_hash
+      live_hash=$(sha256sum /etc/caddy/Caddyfile | awk '{print $1}')
+      if [[ "$live_hash" == "$SHARED_ACTIVE_HASH" || "$live_hash" == "$SHARED_PARENT_HASH" ]]; then
+        cp -p "$DEPLOY_ROOT/shared/Caddyfile.host.previous" /etc/caddy/Caddyfile
+        chmod 644 /etc/caddy/Caddyfile
+      else
+        printf 'Shared /etc/caddy/Caddyfile changed concurrently; preserving operator edit.\n' >&2
+      fi
+    fi
+    if [[ "$FRAGMENT_CADDY_MODIFIED" -eq 1 ]]; then
+      if [[ "$HAD_PREVIOUS_FRAGMENT" -eq 1 && -f "$DEPLOY_ROOT/shared/Caddyfile.previous" ]]; then
+        cp "$DEPLOY_ROOT/shared/Caddyfile.previous" /etc/napplet-space/Caddyfile
+        chmod 644 /etc/napplet-space/Caddyfile
+      else
+        rm -f /etc/napplet-space/Caddyfile
+      fi
+    fi
+    if [[ "$HOST_CADDY_MODIFIED" -eq 1 || "$FRAGMENT_CADDY_MODIFIED" -eq 1 ]]; then
+      systemctl reload caddy || true
+    fi
+  elif [[ "$FRAGMENT_CADDY_MODIFIED" -eq 1 ]]; then
+    if [[ "$HAD_PREVIOUS_FRAGMENT" -eq 1 && -f "$DEPLOY_ROOT/shared/Caddyfile.previous" ]]; then
+      cp "$DEPLOY_ROOT/shared/Caddyfile.previous" /etc/napplet-space/Caddyfile
+      chmod 644 /etc/napplet-space/Caddyfile
+      systemctl reload napplet-space-caddy || true
+    else
+      systemctl stop napplet-space-caddy || true
+      rm -f /etc/napplet-space/Caddyfile
+    fi
   fi
 }
 
@@ -655,7 +723,8 @@ on_deploy_error() {
         --skip-smoke \
         --bun-bin "$BUN_BIN" || true
     else
-      printf 'Deployment failed on initial install (no previous release symlink to roll back to).\n' >&2
+      printf 'Deployment failed on initial install; restoring host Caddy configuration if modified.\n' >&2
+      restore_initial_caddy_on_error
     fi
   fi
   exit "$exit_code"
@@ -749,7 +818,6 @@ if [[ -n "$RELAY_DOMAIN" ]]; then
 fi
 "$BUN_BIN" "$ACTIVE_SERVICES_DIR/scripts/deploy-caddy.ts" "${caddy_args[@]}"
 
-SHARED_PARENT_HASH=""
 if [[ "$PROXY_MODE" == "shared" ]]; then
   SHARED_CANDIDATE="/etc/caddy/.napplet-$RELEASE_ID"
   cp -p /etc/caddy/Caddyfile "$DEPLOY_ROOT/shared/Caddyfile.host.previous"
@@ -765,9 +833,58 @@ else
   "$CADDY_BIN" validate --config "$DEPLOY_ROOT/shared/Caddyfile.next" --adapter caddyfile
 fi
 
+# Persist non-secret computed topology into shared/runtime.env so scripts/rollback.sh
+# can restart every PM2 service (including GRASP, Relay, Blossom, Catalog, Indexer, CVM)
+# without losing origins, ports, or relay hints. Operator secrets remain strictly in shared/server.env.
+write_runtime_env() {
+  local target="$DEPLOY_ROOT/shared/runtime.env"
+  local tmp="${target}.next.$$"
+  {
+    printf '# Auto-generated non-secret deployment topology (do NOT put secrets here; use shared/server.env).\n'
+    printf 'SPACE_DOMAIN=%q\n' "$DOMAIN"
+    printf 'SPACE_SITE_ORIGIN=%q\n' "$SPACE_SITE_ORIGIN"
+    printf 'SPACE_BLOSSOM_ORIGIN=%q\n' "$SPACE_BLOSSOM_ORIGIN"
+    printf 'SPACE_BLOSSOM_PORT=%q\n' "$BLOSSOM_PORT"
+    printf 'SPACE_BLOSSOM_INSTANCE=%q\n' "$DOMAIN"
+    printf 'SPACE_GRASP_ORIGIN=%q\n' "https://$GRASP_DOMAIN"
+    printf 'SPACE_GRASP_BIND=%q\n' "127.0.0.1:$GRASP_PORT"
+    printf 'SPACE_GRASP_INSTANCE=%q\n' "$DOMAIN"
+    printf 'SPACE_RELAY_ORIGIN=%q\n' "https://${RELAY_DOMAIN:-$DOMAIN/relay}"
+    printf 'SPACE_RELAY_ALIASES=%q\n' "https://$DOMAIN/relay"
+    printf 'SPACE_RELAY_BIND=%q\n' "127.0.0.1:$RELAY_PORT"
+    printf 'SPACE_RELAY_CVM_BIND=%q\n' "${SPACE_RELAY_CVM_BIND:-127.0.0.1:19351}"
+    printf 'SPACE_RELAY_INSTANCE=%q\n' "$DOMAIN"
+    printf 'SPACE_CATALOG_HOST=%q\n' "127.0.0.1"
+    printf 'SPACE_CATALOG_PORT=%q\n' "$CATALOG_PORT"
+    printf 'SPACE_CATALOG_URL=%q\n' "http://127.0.0.1:$CATALOG_PORT"
+    printf 'SPACE_WEB_PORT=%q\n' "$WEB_PORT"
+    printf 'SPACE_STUDIO_PORT=%q\n' "$STUDIO_PORT"
+    printf 'SPACE_CLI_DOWNLOAD_DIR=%q\n' "$CLI_DOWNLOAD_DIR"
+    printf 'SPACE_MODERATION_FILE=%q\n' "$SPACE_MODERATION_FILE"
+    printf 'SPACE_INDEX_DIR=%q\n' "$SPACE_INDEX_DIR"
+    printf 'SPACE_INDEX_RELAYS=%q\n' "${SPACE_INDEX_RELAYS:-}"
+    printf 'SPACE_INDEX_HINTS=%q\n' "${SPACE_INDEX_HINTS:-}"
+    printf 'SPACE_COMMUNITY_DIR=%q\n' "$SPACE_COMMUNITY_DIR"
+    printf 'SPACE_CVM_KEY_PATH=%q\n' "${SPACE_CVM_KEY_PATH:-$STATE_DIR/cvm/identity}"
+    printf 'SPACE_CVM_DATA_PATH=%q\n' "${SPACE_CVM_DATA_PATH:-$STATE_DIR/cvm/boards.sqlite}"
+    printf 'SPACE_CVM_RELAYS=%q\n' "${SPACE_CVM_RELAYS:-ws://127.0.0.1:19351}"
+    printf 'SPACE_CVM_PUBLIC_RELAYS=%q\n' "${SPACE_CVM_PUBLIC_RELAYS:-}"
+    printf 'SPACE_CVM_ANNOUNCE=%q\n' "${SPACE_CVM_ANNOUNCE:-1}"
+    printf 'SPACE_CVM_PUBKEY=%q\n' "${SPACE_CVM_PUBKEY:-}"
+    printf 'SPACE_DYNAMIC_ENABLED=%q\n' "${SPACE_DYNAMIC_ENABLED:-0}"
+    printf 'SPACE_PUBLICDEV=%q\n' "0"
+  } > "$tmp"
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$target"
+}
+if [[ "$DEPLOY_SERVICES" -eq 1 || ! -f "$DEPLOY_ROOT/shared/runtime.env" ]]; then
+  write_runtime_env
+fi
+
 # Atomic activation of symlinks (recording previous symlinks for rollback).
 if [[ -f /etc/napplet-space/Caddyfile ]]; then
   cp /etc/napplet-space/Caddyfile "$DEPLOY_ROOT/shared/Caddyfile.previous"
+  chmod 644 "$DEPLOY_ROOT/shared/Caddyfile.previous"
 fi
 
 if [[ "$DEPLOY_SERVICES" -eq 1 ]]; then
@@ -975,7 +1092,10 @@ if [[ "$PROXY_MODE" == "shared" ]]; then
     --fragment /etc/napplet-space/Caddyfile \
     --candidate /etc/napplet-space/Caddyfile \
     --host-output "$SHARED_CANDIDATE"
+  SHARED_ACTIVE_HASH=$(sha256sum "$SHARED_CANDIDATE" | awk '{print $1}')
+  FRAGMENT_CADDY_MODIFIED=1
   install -m 644 "$DEPLOY_ROOT/shared/Caddyfile.next" /etc/napplet-space/Caddyfile
+  HOST_CADDY_MODIFIED=1
   install -m 644 "$SHARED_CANDIDATE" /etc/caddy/Caddyfile
   runuser -u caddy -- /usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
   systemctl daemon-reload
@@ -1006,6 +1126,7 @@ PrivateTmp=true
 [Install]
 WantedBy=multi-user.target
 UNIT
+  FRAGMENT_CADDY_MODIFIED=1
   install -m 644 "$DEPLOY_ROOT/shared/Caddyfile.next" /etc/napplet-space/Caddyfile
   systemctl daemon-reload
   systemctl enable napplet-space
