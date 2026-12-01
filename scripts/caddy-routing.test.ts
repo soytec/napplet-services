@@ -21,9 +21,16 @@ function extractBlock(source: string, headerPattern: RegExp): string {
   throw new Error(`Unclosed block matching ${headerPattern}`);
 }
 
-test('infra/Caddyfile routes service APIs, blocks /internal/*, streams Studio SSE, and falls back to stateless web', () => {
+test('infra/Caddyfile routes service APIs, blocks /internal/*, excludes SSE from compression, streams Studio SSE, and falls back to stateless web', () => {
   const caddy = readFileSync(resolve(root, 'infra/Caddyfile'), 'utf8');
   const siteBlock = extractBlock(caddy, /\{\$SPACE_SITE_ADDRESS:http:\/\/localhost:8080\}\s*\{/);
+
+  // Compression MUST exclude SSE endpoints and text/event-stream requests (Caddy v2.6.2 flush bug)
+  expect(caddy).not.toMatch(/^\s*encode\s+zstd\s+gzip\s*$/m);
+  const compressibleMatcher = extractBlock(siteBlock, /@compressible\s*\{/);
+  expect(compressibleMatcher).toContain('not path /api/studio/events');
+  expect(compressibleMatcher).toContain('not header Accept *text/event-stream*');
+  expect(siteBlock).toContain('\tencode @compressible zstd gzip');
 
   const internalIdx = siteBlock.indexOf('handle @internal');
   const studioIdx = siteBlock.indexOf('handle @studio');

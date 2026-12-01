@@ -214,7 +214,7 @@ export function studioHttp(options: {
           status: 200,
           headers: {
             'Content-Type': 'text/event-stream; charset=utf-8',
-            'Cache-Control': 'no-store',
+            'Cache-Control': 'no-cache, no-store, no-transform',
             'X-Content-Type-Options': 'nosniff',
             'Referrer-Policy': 'no-referrer',
             'X-Accel-Buffering': 'no',

@@ -162,7 +162,11 @@ export function renderCaddyfile(config: CaddyConfig): string {
     [
       `${site} {`,
       ...loopbackLine(bindLoopback),
-      '\tencode zstd gzip',
+      '\t@compressible {',
+      '\t\tnot path /api/studio/events',
+      '\t\tnot header Accept *text/event-stream*',
+      '\t}',
+      '\tencode @compressible zstd gzip',
       '\theader {',
       '\t\tX-Content-Type-Options nosniff',
       '\t\tReferrer-Policy strict-origin-when-cross-origin',
