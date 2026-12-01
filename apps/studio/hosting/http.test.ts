@@ -384,13 +384,27 @@ test('SSE stream caps are enforced atomically across concurrent opens and hosted
 
     // Closing one active stream releases its slot immediately.
     const firstOpen = responses.findIndex((r) => r.status === 200);
+    expect(responses[firstOpen].headers.get('content-type')).toBe(
+      'text/event-stream; charset=utf-8',
+    );
+    expect(responses[firstOpen].headers.get('cache-control')).toBe(
+      'no-cache, no-store, no-transform',
+    );
+    expect(responses[firstOpen].headers.get('x-accel-buffering')).toBe('no');
     await responses[firstOpen].body?.cancel();
     const replacement = await http.fetch(
       new Request(origin + '/api/studio/events', {
-        headers: { Authorization: 'Bearer ' + session.token, Origin: origin },
+        headers: {
+          Authorization: 'Bearer ' + session.token,
+          Origin: origin,
+          Accept: 'text/event-stream',
+        },
       }),
     );
     expect(replacement.status).toBe(200);
+    expect(replacement.headers.get('content-type')).toBe('text/event-stream; charset=utf-8');
+    expect(replacement.headers.get('cache-control')).toBe('no-cache, no-store, no-transform');
+    expect(replacement.headers.get('x-accel-buffering')).toBe('no');
     await replacement.body?.cancel();
     for (const r of responses) if (r.status === 200) await r.body?.cancel();
 

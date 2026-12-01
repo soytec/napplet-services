@@ -807,6 +807,13 @@ if [[ "$SKIP_BACKUP" -eq 0 ]]; then
   fi
 fi
 
+# Ensure unprivileged runuser invocations inherit a readable working directory
+# (avoiding EACCES in posix_spawn when deploy-remote.sh is invoked from /root 0700).
+if [[ -n "$STUDIO_SOYLI_SOURCE" && -d "$STUDIO_SOYLI_SOURCE" ]]; then
+  STUDIO_SOYLI_SOURCE=$(cd "$STUDIO_SOYLI_SOURCE" && pwd)
+fi
+cd "$DEPLOY_ROOT"
+
 # Build & verify services release.
 STUDIO_SOYLI_BUNDLE=""
 if [[ "$DEPLOY_SERVICES" -eq 1 ]]; then

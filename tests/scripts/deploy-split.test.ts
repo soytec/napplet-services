@@ -165,10 +165,31 @@ describe('shell syntax and static monolith-cleanup checks', () => {
       }
     }
   });
+
+  test('deploy-remote.sh switches to readable $DEPLOY_ROOT before unprivileged runuser invocations (including build-studio-soyli.ts)', () => {
+    const deploySh = readFileSync(join(REPO_ROOT, 'scripts/deploy-remote.sh'), 'utf8');
+    const pm2DefEnd = deploySh.indexOf('\natomic_symlink()');
+    expect(pm2DefEnd).toBeGreaterThan(-1);
+    const body = deploySh.slice(pm2DefEnd);
+    const cdIdx = body.search(/^\s*cd\s+"\$DEPLOY_ROOT"\s*$/m);
+    const firstRunuserIdx = body.indexOf('runuser -u');
+    const studioSoyliIdx = body.indexOf('build-studio-soyli.ts');
+    expect(cdIdx).toBeGreaterThan(-1);
+    expect(firstRunuserIdx).toBeGreaterThan(cdIdx);
+    expect(studioSoyliIdx).toBeGreaterThan(cdIdx);
+  });
 });
 
 describe('scripts/deploy-caddy.ts', () => {
-  test('renders dedicated public Caddyfile with exact route precedence, SSE flush_interval, @internal 404, GRASP CORS, and no loopback bind', () => {
+  function expectSseExcludedFromEncode(caddyfile: string, siteBlock: string) {
+    expect(caddyfile).not.toMatch(/^\s*encode\s+zstd\s+gzip\s*$/m);
+    const compressible = extractBlock(siteBlock, /@compressible\s*\{/);
+    expect(compressible).toContain('not path /api/studio/events');
+    expect(compressible).toContain('not header Accept *text/event-stream*');
+    expect(siteBlock).toContain('\tencode @compressible zstd gzip');
+  }
+
+  test('renders dedicated public Caddyfile with exact route precedence, SSE no-encode + flush_interval, @internal 404, GRASP CORS, and no loopback bind', () => {
     const rendered = renderCaddyfile({
       mode: 'dedicated',
       site: 'napplet.soy',
@@ -204,8 +225,9 @@ describe('scripts/deploy-caddy.ts', () => {
     // Dedicated mode includes top-level admin off global block
     expect(rendered.startsWith('{\n\tadmin off\n}')).toBe(true);
 
-    // Main site route precedence
+    // Main site route precedence & SSE exclusion from compression
     const siteBlock = extractBlock(rendered, /^napplet\.soy\s*\{/m);
+    expectSseExcludedFromEncode(rendered, siteBlock);
     const internalIdx = siteBlock.indexOf('handle @internal');
     const studioIdx = siteBlock.indexOf('handle @studio');
     const catalogIdx = siteBlock.indexOf('handle @catalog');
@@ -278,6 +300,16 @@ describe('scripts/deploy-caddy.ts', () => {
     expect(shared).not.toContain('admin off');
     expect(shared).not.toContain('bind 127.0.0.1');
     expect(shared).toContain('napplet.soy {');
+    const sharedSiteBlock = extractBlock(shared, /^napplet\.soy\s*\{/m);
+    expectSseExcludedFromEncode(shared, sharedSiteBlock);
+
+    // Repo template infra/Caddyfile must also exclude SSE from compression
+    const infraCaddy = readFileSync(join(REPO_ROOT, 'infra/Caddyfile'), 'utf8');
+    const infraSiteBlock = extractBlock(
+      infraCaddy,
+      /\{\$SPACE_SITE_ADDRESS:http:\/\/localhost:8080\}\s*\{/,
+    );
+    expectSseExcludedFromEncode(infraCaddy, infraSiteBlock);
 
     const hostOriginal = 'other.example.com {\n\trespond "ok"\n}\n';
     const added = mergeSharedHostCaddyfile(

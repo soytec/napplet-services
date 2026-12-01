@@ -55,7 +55,12 @@ http://127.0.0.1:8081 {
 # Main site origin: route service APIs directly to napplet-services and fallback web traffic to stateless napplet-soy.
 {$SPACE_SITE_ADDRESS:http://localhost:8080} {
 	bind 127.0.0.1 ::1
-	encode zstd gzip
+	# Exclude SSE endpoints from compression so Caddy (including v2.6.2) never buffers event-stream frames.
+	@compressible {
+		not path /api/studio/events
+		not header Accept *text/event-stream*
+	}
+	encode @compressible zstd gzip
 	header {
 		X-Content-Type-Options nosniff
 		Referrer-Policy strict-origin-when-cross-origin
