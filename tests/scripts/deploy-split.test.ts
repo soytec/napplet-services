@@ -228,6 +228,8 @@ describe('scripts/deploy-caddy.ts', () => {
     // Main site route precedence & SSE exclusion from compression
     const siteBlock = extractBlock(rendered, /^napplet\.soy\s*\{/m);
     expectSseExcludedFromEncode(rendered, siteBlock);
+    const siteHeader = extractBlock(siteBlock, /header\s*\{/);
+    expect(siteHeader).toContain('Strict-Transport-Security "max-age=31536000; includeSubDomains"');
     const internalIdx = siteBlock.indexOf('handle @internal');
     const studioIdx = siteBlock.indexOf('handle @studio');
     const catalogIdx = siteBlock.indexOf('handle @catalog');
@@ -270,6 +272,9 @@ describe('scripts/deploy-caddy.ts', () => {
 
     // www redirect, dedicated relay, Blossom, and GRASP blocks
     const wwwBlock = extractBlock(rendered, /^www\.napplet\.soy\s*\{/m);
+    expect(wwwBlock).toContain(
+      'header Strict-Transport-Security "max-age=31536000; includeSubDomains"',
+    );
     expect(wwwBlock).toContain('redir https://napplet.soy{uri} permanent');
 
     const relayDomainBlock = extractBlock(rendered, /^relay\.napplet\.soy\s*\{/m);
@@ -302,6 +307,7 @@ describe('scripts/deploy-caddy.ts', () => {
     expect(shared).toContain('napplet.soy {');
     const sharedSiteBlock = extractBlock(shared, /^napplet\.soy\s*\{/m);
     expectSseExcludedFromEncode(shared, sharedSiteBlock);
+    expect(shared).toContain('Strict-Transport-Security "max-age=31536000; includeSubDomains"');
 
     // Repo template infra/Caddyfile must also exclude SSE from compression
     const infraCaddy = readFileSync(join(REPO_ROOT, 'infra/Caddyfile'), 'utf8');
@@ -349,6 +355,7 @@ describe('scripts/deploy-caddy.ts', () => {
     });
     expect(loopbackCaddy).toContain('\tbind 127.0.0.1 ::1');
     expect(loopbackCaddy).toContain('\tauto_https off');
+    expect(loopbackCaddy).not.toContain('Strict-Transport-Security');
 
     // CLI invocation check
     const cliRes = await runCmd([

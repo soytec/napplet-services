@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { escapeText } from 'entities';
-import { policyPath, readPolicy } from '../../moderation/src/policy';
+import { profilePath } from '@soytec/protocol/profile';
+import { blocked, policyPath, readPolicy } from '../../moderation/src/policy';
 import { GALLERY_PAGE_SIZE } from './gallery';
 import { indexStore } from './indexed-catalog';
 import { communityEntries, readUnmoderatedCatalog } from './public-catalog';
@@ -9,23 +10,44 @@ import { siteOrigin } from './site-origin';
 
 const publicPages = ['/', '/gg', '/about', '/docs', '/create'];
 
+const robotsAllow = ['/', '/api/og/', '/api/previews/'];
+const robotsDisallow = [
+  '/api/studio/',
+  '/api/admin',
+  '/api/manifest',
+  '/studio',
+  '/studio-connect',
+  '/manage',
+  '/saved',
+  '/admin',
+];
+
 async function buildSitemap(origin: string) {
   const entries = await communityEntries();
   const publications = new Map<string, number>();
+  const creators = new Map<string, number>();
+  const now = Date.now();
   let expires = Infinity;
   for (const entry of entries) {
     if (entry.availability !== 'ready') continue;
     const expiration = entry.manifest.tags.find((t) => t[0] === 'expiration')?.[1];
     if (expiration && /^\d+$/.test(expiration)) {
       const deadline = Number(expiration) * 1000;
-      if (deadline <= Date.now()) continue;
+      if (deadline <= now) continue;
       expires = Math.min(expires, deadline);
     }
     publications.set(publicDetailPath(entry), entry.manifest.created_at);
+    if (!blocked('pubkey', entry.pubkey)) {
+      const creatorPath = profilePath(entry.pubkey);
+      const previous = creators.get(creatorPath);
+      if (previous === undefined || entry.manifest.created_at > previous) {
+        creators.set(creatorPath, entry.manifest.created_at);
+      }
+    }
   }
   const url = (path: string, lastModified?: number) => {
     const modified =
-      lastModified !== undefined && lastModified * 1000 <= Date.now()
+      lastModified !== undefined && lastModified * 1000 <= now
         ? `<lastmod>${new Date(lastModified * 1000).toISOString()}</lastmod>`
         : '';
     return `  <url><loc>${escapeText(origin + path)}</loc>${modified}</url>`;
@@ -35,6 +57,7 @@ async function buildSitemap(origin: string) {
     urls.push(url(`/?page=${page}`));
   }
   for (const path of [...publications.keys()].sort()) urls.push(url(path, publications.get(path)));
+  for (const path of [...creators.keys()].sort()) urls.push(url(path, creators.get(path)));
   const body = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
@@ -87,15 +110,18 @@ export async function sitemapResponse(request: Request) {
 }
 
 export function robotsResponse(request: Request) {
-  return new Response(
-    request.method === 'HEAD'
-      ? null
-      : `User-agent: *\nAllow: /\n\nSitemap: ${siteOrigin()}/sitemap.xml\n`,
-    {
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'public, max-age=300',
-      },
+  const body = [
+    'User-agent: *',
+    ...robotsAllow.map((path) => `Allow: ${path}`),
+    ...robotsDisallow.map((path) => `Disallow: ${path}`),
+    '',
+    `Sitemap: ${siteOrigin()}/sitemap.xml`,
+    '',
+  ].join('\n');
+  return new Response(request.method === 'HEAD' ? null : body, {
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'public, max-age=300',
     },
-  );
+  });
 }

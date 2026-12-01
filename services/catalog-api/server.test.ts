@@ -139,7 +139,12 @@ describe('standalone Catalog API server', () => {
     // /robots.txt & /sitemap.xml
     const robotsRes = await fetch(`${started.origin}/robots.txt`);
     expect(robotsRes.status).toBe(200);
-    expect(await robotsRes.text()).toContain('Sitemap: https://napplet.soy/sitemap.xml');
+    const robotsText = await robotsRes.text();
+    expect(robotsText).toContain('Allow: /api/og/');
+    expect(robotsText).toContain('Allow: /api/previews/');
+    expect(robotsText).toContain('Disallow: /api/studio/');
+    expect(robotsText).toContain('Disallow: /studio');
+    expect(robotsText).toContain('Sitemap: https://napplet.soy/sitemap.xml');
     const sitemapRes = await fetch(`${started.origin}/sitemap.xml`);
     expect(sitemapRes.status).toBe(200);
     expect(await sitemapRes.text()).toContain('<urlset');

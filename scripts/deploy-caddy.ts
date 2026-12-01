@@ -157,6 +157,8 @@ export function renderCaddyfile(config: CaddyConfig): string {
     blocks.push(globalLines.join('\n'));
   }
 
+  const enableHsts = !site.startsWith('http://') && !config.autoHttpsOff && !bindLoopback;
+
   // Main site origin
   blocks.push(
     [
@@ -168,6 +170,9 @@ export function renderCaddyfile(config: CaddyConfig): string {
       '\t}',
       '\tencode @compressible zstd gzip',
       '\theader {',
+      ...(enableHsts
+        ? ['\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"']
+        : []),
       '\t\tX-Content-Type-Options nosniff',
       '\t\tReferrer-Policy strict-origin-when-cross-origin',
       '\t\t-Server',
@@ -203,6 +208,9 @@ export function renderCaddyfile(config: CaddyConfig): string {
       [
         `${www} {`,
         ...loopbackLine(bindLoopback),
+        ...(enableHsts && !www.startsWith('http://')
+          ? ['\theader Strict-Transport-Security "max-age=31536000; includeSubDomains"']
+          : []),
         `\tredir ${canonicalRedirectTarget(site)} permanent`,
         '}',
       ].join('\n'),
