@@ -84,11 +84,11 @@ test('deploy/manifest.json pins all component, package, contract, and state-sche
   expect(manifest.schema).toBe('soytec-deploy-manifest/v1');
   expect(manifest.runtime.servicesBun).toBe('1.3.8');
   expect(manifest.runtime.servicesCpuProfile).toBe('legacy-x64');
-  expect(manifest.packages.soytecProtocol).toBe('0.36.0');
-  expect(manifest.packages.soytecRuntime).toBe('0.36.0');
-  expect(manifest.packages.soytecCreator).toBe('0.36.0');
-  expect(manifest.packages.soytecServiceContracts).toBe('0.1.1');
-  expect(manifest.components.soyli.version).toBe('0.36.0');
+  expect(manifest.packages.soytecProtocol).toBe('0.36.1');
+  expect(manifest.packages.soytecRuntime).toBe('0.36.1');
+  expect(manifest.packages.soytecCreator).toBe('0.36.1');
+  expect(manifest.packages.soytecServiceContracts).toBe('0.1.2');
+  expect(manifest.components.soyli.version).toBe('0.36.1');
   expect(manifest.components.web.release).toBe('0.1.0');
   expect(manifest.contracts.catalogSsrApi).toBe('1');
   expect(manifest.contracts.hostedStudioHttpSse).toBe('1');

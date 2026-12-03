@@ -18,7 +18,7 @@ Backend code and commit history were preserved via `git filter-repo` from `soyte
 
 - **Primary history-preserving extraction (`git filter-repo`):** `feat/studio-simplify` @ `abfdadba98d931ced7bed0190d26387db5c700c2` (210 filtered commits retaining original commit authorship and history across Hosted Studio, Catalog/Backend, Community, Moderation, Dynamic Backends, Indexer, Blossom, Relay, GRASP, Public CVM, Infra, and service scripts/tests/docs).
 - **GRASP smart-HTTP CORS overlay:** `feat/browser-studio` @ `83831f52fc93d07a3b0a55550bd708da473dca5b` (`infra/Caddyfile`, `scripts/deploy-remote.sh`, `scripts/grasp-cors.test.ts`).
-- **`@soytec/*` package pins:** Consumes published `@soytec/protocol@0.36.0`, `@soytec/runtime@0.36.0`, and `@soytec/creator@0.36.0` from npmjs.org (built from `soytec/soyli`).
+- **`@soytec/*` package pins:** Consumes published `@soytec/protocol@0.36.1`, `@soytec/runtime@0.36.1`, and `@soytec/creator@0.36.1` from npmjs.org (built from `soytec/soyli`).
 
 ## Services & packages
 
