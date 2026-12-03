@@ -2219,4 +2219,16 @@ exit 0
       rmSync(work, { recursive: true, force: true });
     }
   });
+
+  test('relay PM2 config bounds Go heap with headroom and deploy-remote.sh guards relay readiness & post-activation die() rollback', () => {
+    const relayConfig = require(join(REPO_ROOT, 'infra/relay.ecosystem.config.cjs'));
+    const relayApp = relayConfig.apps[0];
+    expect(relayApp.max_memory_restart).toBe('2G');
+    expect(relayApp.env.GOMEMLIMIT).toBe('1200MiB');
+
+    const deploySh = readFileSync(join(REPO_ROOT, 'scripts/deploy-remote.sh'), 'utf8');
+    expect(deploySh).toContain('relay_ready_timeout="${SPACE_RELAY_READY_TIMEOUT:-180}"');
+    expect(deploySh).toContain('DEPLOY_ERROR_TRAP_ARMED=1');
+    expect(deploySh).toContain('on_deploy_error 1');
+  });
 });
