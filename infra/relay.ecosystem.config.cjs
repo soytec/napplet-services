@@ -13,10 +13,11 @@ module.exports = {
       max_restarts: 10,
       min_uptime: '10s',
       exp_backoff_restart_delay: 1000,
-      max_memory_restart: '1G',
+      max_memory_restart: process.env.SPACE_RELAY_MAX_MEMORY || '2G',
       kill_timeout: 15000,
       time: true,
       env: {
+        GOMEMLIMIT: process.env.SPACE_RELAY_GOMEMLIMIT || '1200MiB',
         SPACE_MODERATION_FILE: process.env.SPACE_MODERATION_FILE || '',
         SPACE_SERVICE_BIND: process.env.SPACE_RELAY_BIND || '127.0.0.1:19347',
         SPACE_SERVICE_CVM_BIND: process.env.SPACE_RELAY_CVM_BIND || '',

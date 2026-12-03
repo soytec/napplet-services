@@ -19,6 +19,7 @@ import (
 	"fiatjaf.com/nostr/eventstore/lmdb"
 	"fiatjaf.com/nostr/nip40"
 	"github.com/blevesearch/bleve/v2"
+	blevemapping "github.com/blevesearch/bleve/v2/mapping"
 	"github.com/blevesearch/bleve/v2/search/query"
 	"golang.org/x/sys/unix"
 )
@@ -66,19 +67,40 @@ func (s *eventStore) Init() error {
 		return err
 	}
 	mapping := bleve.NewIndexMapping()
+	mapping.IndexDynamic = false
+	mapping.StoreDynamic = false
+	mapping.DocValuesDynamic = false
 	mapping.DefaultMapping.Dynamic = false
 	text := bleve.NewTextFieldMapping()
 	text.Store = false
+	text.IncludeInAll = false
+	text.DocValues = false
 	mapping.DefaultMapping.AddFieldMappingsAt("text", text)
-	for _, field := range []string{"id", "author", "kind"} {
-		mapping.DefaultMapping.AddFieldMappingsAt(field, bleve.NewKeywordFieldMapping())
+	keywordField := func(docValues bool) *blevemapping.FieldMapping {
+		field := bleve.NewKeywordFieldMapping()
+		field.Store = false
+		field.IncludeInAll = false
+		field.IncludeTermVectors = false
+		field.DocValues = docValues
+		return field
 	}
-	mapping.DefaultMapping.AddFieldMappingsAt("created", bleve.NewNumericFieldMapping())
-	mapping.DefaultMapping.AddFieldMappingsAt("expires", bleve.NewNumericFieldMapping())
+	numericField := func(docValues bool) *blevemapping.FieldMapping {
+		field := bleve.NewNumericFieldMapping()
+		field.Store = false
+		field.IncludeInAll = false
+		field.IncludeTermVectors = false
+		field.DocValues = docValues
+		return field
+	}
+	mapping.DefaultMapping.AddFieldMappingsAt("id", keywordField(true))
+	mapping.DefaultMapping.AddFieldMappingsAt("author", keywordField(false))
+	mapping.DefaultMapping.AddFieldMappingsAt("kind", keywordField(false))
+	mapping.DefaultMapping.AddFieldMappingsAt("created", numericField(true))
+	mapping.DefaultMapping.AddFieldMappingsAt("expires", numericField(false))
 	tagMapping := bleve.NewDocumentMapping()
 	tagMapping.Dynamic = false
 	for _, letter := range "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" {
-		tagMapping.AddFieldMappingsAt(string(letter), bleve.NewKeywordFieldMapping())
+		tagMapping.AddFieldMappingsAt(string(letter), keywordField(false))
 	}
 	mapping.DefaultMapping.AddSubDocumentMapping("tags", tagMapping)
 	index, err := bleve.New(path, mapping)
@@ -97,7 +119,7 @@ func (s *eventStore) Init() error {
 			index.Close()
 			return err
 		}
-		if batch.Size() >= 100 {
+		if batch.Size() >= 1000 {
 			if err := index.Batch(batch); err != nil {
 				index.Close()
 				return err
@@ -105,9 +127,11 @@ func (s *eventStore) Init() error {
 			batch = index.NewBatch()
 		}
 	}
-	if err := index.Batch(batch); err != nil {
-		index.Close()
-		return err
+	if batch.Size() > 0 {
+		if err := index.Batch(batch); err != nil {
+			index.Close()
+			return err
+		}
 	}
 	s.healthy = true
 	return nil

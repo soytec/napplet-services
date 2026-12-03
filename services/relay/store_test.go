@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"fiatjaf.com/nostr"
+	"github.com/blevesearch/bleve/v2"
 )
 
 func fixture(t *testing.T, key nostr.SecretKey, kind nostr.Kind, at nostr.Timestamp, tags nostr.Tags, content string) nostr.Event {
@@ -249,5 +250,37 @@ func TestEqualTimeReplacementWinner(t *testing.T) {
 	got := events(s, nostr.Filter{Search: "garden"})
 	if len(got) != 1 || got[0].ID != winner.ID {
 		t.Fatal("equal-time replacement did not keep lowest ID")
+	}
+}
+
+func TestSearchProjectionOmitsStoredFieldsAndAllField(t *testing.T) {
+	s := testStore(t)
+	key := nostr.Generate()
+	now := nostr.Now()
+	e := fixture(t, key, 35129, now, nostr.Tags{{"d", "lean"}, {"title", "Compact index"}, {"t", "relay"}}, "lean bleve body")
+	put(t, s, e)
+
+	q := bleve.NewTermQuery(e.ID.Hex())
+	q.SetField("id")
+	req := bleve.NewSearchRequestOptions(q, 1, 0, false)
+	req.Fields = []string{"*"}
+	res, err := s.index.Search(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Hits) != 1 {
+		t.Fatalf("expected 1 hit, got %d", len(res.Hits))
+	}
+	if len(res.Hits[0].Fields) != 0 {
+		t.Fatalf("expected zero stored fields in Bleve projection, got %v", res.Hits[0].Fields)
+	}
+	allQuery := bleve.NewTermQuery("compact")
+	allQuery.SetField("_all")
+	allRes, err := s.index.Search(bleve.NewSearchRequestOptions(allQuery, 1, 0, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(allRes.Hits) != 0 {
+		t.Fatalf("expected _all composite field to index zero terms, got %d hits", len(allRes.Hits))
 	}
 }

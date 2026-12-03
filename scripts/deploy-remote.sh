@@ -90,8 +90,14 @@ Options:
 EOF
 }
 
+DEPLOY_ERROR_TRAP_ARMED=0
+IN_ERROR_HANDLER=0
+
 die() {
   printf 'deploy-remote.sh error: %s\n' "$*" >&2
+  if [[ "$IN_ERROR_HANDLER" -eq 0 && "$DEPLOY_ERROR_TRAP_ARMED" -eq 1 ]]; then
+    on_deploy_error 1
+  fi
   exit 1
 }
 
@@ -997,7 +1003,8 @@ restore_initial_caddy_on_error() {
 }
 
 on_deploy_error() {
-  local exit_code=$?
+  local exit_code=${1:-$?}
+  IN_ERROR_HANDLER=1
   trap - ERR
   stop_smoke_procs
   [[ -z "$SHARED_CANDIDATE" ]] || rm -f "$SHARED_CANDIDATE"
@@ -1040,6 +1047,7 @@ on_deploy_error() {
   fi
   exit "$exit_code"
 }
+DEPLOY_ERROR_TRAP_ARMED=1
 trap on_deploy_error ERR
 
 # Pre-cutover candidate smoke test BEFORE switching symlinks or touching live listeners.
@@ -1242,7 +1250,8 @@ if [[ "$DEPLOY_SERVICES" -eq 1 ]]; then
     node "$PM2_BIN" start "$SERVICES_RELEASE/infra/relay.ecosystem.config.cjs" --update-env
 
   relay_ok=0
-  for _ in {1..60}; do
+  relay_ready_timeout="${SPACE_RELAY_READY_TIMEOUT:-180}"
+  for _ in $(seq 1 "$relay_ready_timeout"); do
     if curl -fsS --max-time 2 "http://127.0.0.1:$RELAY_PORT/health" >/dev/null 2>&1; then
       relay_ok=1
       break
