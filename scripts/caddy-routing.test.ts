@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { renderCaddyfile } from './deploy-caddy';
 
 const root = resolve(import.meta.dir, '..');
 
@@ -72,9 +73,69 @@ test('infra/Caddyfile routes service APIs, blocks /internal/*, excludes SSE from
   const fallbackHandle = siteBlock.slice(fallbackIdx);
   expect(fallbackHandle).toContain('127.0.0.1:{$SPACE_WEB_PORT:3000}');
 
+  // Local HTTP template must not emit HSTS directive
+  const headerBlock = extractBlock(siteBlock, /header\s*\{/);
+  expect(headerBlock).not.toContain('Strict-Transport-Security');
+
   // Blossom origin block stays intact
   const blossomBlock = extractBlock(caddy, /http:\/\/127\.0\.0\.1:8081\s*\{/);
   expect(blossomBlock).toContain('reverse_proxy 127.0.0.1:19348');
+});
+
+test('renderCaddyfile emits HSTS only for public HTTPS sites and omits it on local HTTP or auto_https off', () => {
+  const prodDedicated = renderCaddyfile({
+    mode: 'dedicated',
+    site: 'napplet.soy',
+    blossom: 'blossom.napplet.soy',
+    grasp: 'git.napplet.soy',
+  });
+  const prodSiteHeader = extractBlock(
+    extractBlock(prodDedicated, /^napplet\.soy\s*\{/m),
+    /header\s*\{/,
+  );
+  expect(prodSiteHeader).toContain('Strict-Transport-Security "max-age=31536000; includeSubDomains"');
+  const prodWwwBlock = extractBlock(prodDedicated, /^www\.napplet\.soy\s*\{/m);
+  expect(prodWwwBlock).toContain(
+    'header Strict-Transport-Security "max-age=31536000; includeSubDomains"',
+  );
+
+  const prodShared = renderCaddyfile({
+    mode: 'shared',
+    site: 'napplet.soy',
+    blossom: 'blossom.napplet.soy',
+    grasp: 'git.napplet.soy',
+  });
+  expect(prodShared).toContain('Strict-Transport-Security "max-age=31536000; includeSubDomains"');
+
+  const localHttp = renderCaddyfile({
+    mode: 'dedicated',
+    site: 'http://127.0.0.1:8080',
+    www: null,
+    blossom: 'http://127.0.0.1:8081',
+    grasp: 'http://127.0.0.1:8082',
+    bindLoopback: true,
+    autoHttpsOff: true,
+  });
+  expect(localHttp).not.toContain('Strict-Transport-Security');
+
+  const autoHttpsDisabled = renderCaddyfile({
+    mode: 'dedicated',
+    site: 'napplet.soy',
+    blossom: 'blossom.napplet.soy',
+    grasp: 'git.napplet.soy',
+    autoHttpsOff: true,
+  });
+  expect(autoHttpsDisabled).not.toContain('Strict-Transport-Security');
+
+  const loopbackHttps = renderCaddyfile({
+    mode: 'dedicated',
+    site: 'https://127.0.0.1:8443',
+    www: null,
+    blossom: 'http://127.0.0.1:8081',
+    grasp: 'http://127.0.0.1:8082',
+    bindLoopback: true,
+  });
+  expect(loopbackHttps).not.toContain('Strict-Transport-Security');
 });
 
 test('deploy/manifest.json pins all component, package, contract, and state-schema versions with zero secrets', () => {

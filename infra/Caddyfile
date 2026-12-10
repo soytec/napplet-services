@@ -53,6 +53,7 @@ http://127.0.0.1:8081 {
 }
 
 # Main site origin: route service APIs directly to napplet-services and fallback web traffic to stateless napplet-soy.
+# Local loopback/HTTP template: HSTS is emitted only for public HTTPS sites by scripts/deploy-caddy.ts.
 {$SPACE_SITE_ADDRESS:http://localhost:8080} {
 	bind 127.0.0.1 ::1
 	# Exclude SSE endpoints from compression so Caddy (including v2.6.2) never buffers event-stream frames.
