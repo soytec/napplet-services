@@ -162,6 +162,50 @@ function lockfileVersionOf(lockPath: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
+export function findDeclaredShimPatch(workSrc: string): string | null {
+  const pkgPath = join(workSrc, 'package.json');
+  if (existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
+        patchedDependencies?: Record<string, string>;
+      };
+      const patched = pkg.patchedDependencies ?? {};
+      for (const [dep, relPath] of Object.entries(patched)) {
+        if (dep.startsWith('@napplet/shim@') && typeof relPath === 'string') {
+          return join(workSrc, relPath);
+        }
+      }
+    } catch {
+      // Fall through to patches directory scan.
+    }
+  }
+  const patchesDir = join(workSrc, 'patches');
+  if (existsSync(patchesDir)) {
+    const match = readdirSync(patchesDir).find(
+      (name) => name.startsWith('@napplet%2Fshim@') && name.endsWith('.patch'),
+    );
+    if (match) return join(patchesDir, match);
+  }
+  return null;
+}
+
+export function assertValidShimPrelude(prelude: string, sourceLabel = 'prelude.global.js'): void {
+  const hasTransportIntrinsics =
+    prelude.includes('postPortMessage') && prelude.includes('readMessageData');
+  const deletesPreludeGlobal =
+    prelude.includes('Reflect.deleteProperty(globalThis, "NappletShimPrelude")') ||
+    (prelude.includes('GLOBAL_NAME = "NappletShimPrelude"') &&
+      prelude.includes('Reflect.deleteProperty(globalThis, GLOBAL_NAME)'));
+  const hasWebmcpToolProfile =
+    prelude.includes('options.toolProfile') && prelude.includes('soy.webmcp/1');
+  if (!hasTransportIntrinsics || !deletesPreludeGlobal || !hasWebmcpToolProfile) {
+    throw new Error(`Expected @napplet/shim patch invariants are missing from ${sourceLabel}.`);
+  }
+  if (prelude.includes('soyFips') || prelude.includes('soyMouse')) {
+    throw new Error(`Retired FIPS/soyMouse shim extensions are still present in ${sourceLabel}.`);
+  }
+}
+
 async function installSoyliDeps(workSrc: string, bunBin: string) {
   const bunVer = await detectBunVersion(bunBin);
   const parsed = parseMajorMinor(bunVer);
@@ -186,23 +230,16 @@ async function installSoyliDeps(workSrc: string, bunBin: string) {
       `Failed to install soyLI dependencies in ${workSrc} (exit ${res.code}):\n${res.stderr || res.stdout}`,
     );
   }
-  const shimPatch = join(workSrc, 'patches/@napplet%2Fshim@0.35.0.patch');
+  const shimPatch = findDeclaredShimPatch(workSrc);
   const shimPrelude = join(workSrc, 'node_modules/@napplet/shim/dist/prelude.global.js');
-  if (existsSync(shimPatch) && existsSync(shimPrelude)) {
+  if (shimPatch && existsSync(shimPatch)) {
+    if (!existsSync(shimPrelude)) {
+      throw new Error(
+        `Expected @napplet/shim prelude at ${shimPrelude} after installing ${shimPatch}.`,
+      );
+    }
     const prelude = readFileSync(shimPrelude, 'utf8');
-    if (
-      !prelude.includes('postPortMessage') ||
-      !prelude.includes('Reflect.deleteProperty(globalThis, "NappletShimPrelude")')
-    ) {
-      throw new Error(
-        `Expected @napplet/shim patch from ${shimPatch} was not applied to ${shimPrelude}.`,
-      );
-    }
-    if (prelude.includes('soyFips') || prelude.includes('soyMouse')) {
-      throw new Error(
-        `Retired FIPS/soyMouse shim extensions are still present in ${shimPrelude}.`,
-      );
-    }
+    assertValidShimPrelude(prelude, `${shimPrelude} (patch ${shimPatch})`);
   }
 }
 

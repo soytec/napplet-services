@@ -8,7 +8,7 @@ const schema = z
   .object({
     manifest: z.string().regex(/^[a-f0-9]{64}$/),
     relay: z.string().max(256),
-    filters: z.unknown().transform(playbackFilters),
+    filters: z.unknown().transform((value) => playbackFilters(value)),
     live: z.boolean(),
     timeoutMs: z.number().int().min(1).max(10000),
   })

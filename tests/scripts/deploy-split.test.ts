@@ -22,8 +22,11 @@ import {
   mergeSharedHostCaddyfile,
   renderCaddyfile,
 } from '../../scripts/deploy-caddy';
+import { NAPPLET_SHIM_PRELUDE } from '@soytec/runtime/shim';
 import {
+  assertValidShimPrelude,
   buildStudioSoyliBundle,
+  findDeclaredShimPatch,
   restoreStudioConfig,
   updateStudioConfigSoyli,
 } from '../../scripts/build-studio-soyli';
@@ -1512,6 +1515,44 @@ if (args[0] === '--version') {
       restoreStudioConfig({ configPath: studioConfigPath, backupPath: studioBackupPath });
       expect(JSON.parse(readFileSync(studioConfigPath, 'utf8'))).toEqual(originalConfig);
       expect(lstatSync(studioConfigPath).mode & 0o777).toBe(0o640);
+
+      // 3. Shim prelude validation accepts the real @soytec/runtime@0.38.0 (@napplet/shim@0.43.1)
+      //    patched prelude and rejects unpatched, undeleted-global, or FIPS/soyMouse preludes.
+      expect(() => assertValidShimPrelude(NAPPLET_SHIM_PRELUDE)).not.toThrow();
+      expect(() =>
+        assertValidShimPrelude(NAPPLET_SHIM_PRELUDE.replaceAll('postPortMessage', 'send')),
+      ).toThrow(/patch invariants are missing/i);
+      expect(() =>
+        assertValidShimPrelude(
+          NAPPLET_SHIM_PRELUDE.replaceAll('Reflect.deleteProperty(globalThis, GLOBAL_NAME)', ''),
+        ),
+      ).toThrow(/patch invariants are missing/i);
+      expect(() => assertValidShimPrelude(`${NAPPLET_SHIM_PRELUDE}\nvar soyFips = 1;`)).toThrow(
+        /FIPS\/soyMouse/i,
+      );
+      expect(() => assertValidShimPrelude(`${NAPPLET_SHIM_PRELUDE}\nvar soyMouse = 1;`)).toThrow(
+        /FIPS\/soyMouse/i,
+      );
+
+      // findDeclaredShimPatch discovers @napplet/shim@0.43.1 patch via package.json and patches/ fallback
+      const patchProbe = join(work, 'patch-probe');
+      mkdirSync(join(patchProbe, 'patches'), { recursive: true });
+      writeFileSync(
+        join(patchProbe, 'package.json'),
+        JSON.stringify({
+          patchedDependencies: {
+            '@napplet/shim@0.43.1': 'patches/@napplet%2Fshim@0.43.1.patch',
+          },
+        }),
+      );
+      expect(findDeclaredShimPatch(patchProbe)).toBe(
+        join(patchProbe, 'patches/@napplet%2Fshim@0.43.1.patch'),
+      );
+      rmSync(join(patchProbe, 'package.json'));
+      writeFileSync(join(patchProbe, 'patches/@napplet%2Fshim@0.43.1.patch'), '');
+      expect(findDeclaredShimPatch(patchProbe)).toBe(
+        join(patchProbe, 'patches/@napplet%2Fshim@0.43.1.patch'),
+      );
 
       // 3. rollback.sh --studio-config restores studio.json from shared/studio.json.previous
       updateStudioConfigSoyli({
