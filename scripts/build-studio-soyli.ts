@@ -190,9 +190,17 @@ async function installSoyliDeps(workSrc: string, bunBin: string) {
   const shimPrelude = join(workSrc, 'node_modules/@napplet/shim/dist/prelude.global.js');
   if (existsSync(shimPatch) && existsSync(shimPrelude)) {
     const prelude = readFileSync(shimPrelude, 'utf8');
-    if (!prelude.includes('soyFips') || !prelude.includes('postPortMessage')) {
+    if (
+      !prelude.includes('postPortMessage') ||
+      !prelude.includes('Reflect.deleteProperty(globalThis, "NappletShimPrelude")')
+    ) {
       throw new Error(
         `Expected @napplet/shim patch from ${shimPatch} was not applied to ${shimPrelude}.`,
+      );
+    }
+    if (prelude.includes('soyFips') || prelude.includes('soyMouse')) {
+      throw new Error(
+        `Retired FIPS/soyMouse shim extensions are still present in ${shimPrelude}.`,
       );
     }
   }
