@@ -15,10 +15,10 @@
     "soyliBinaryBun": "1.4.3"
   },
   "packages": {
-    "soytecProtocol": "0.36.1",
-    "soytecRuntime": "0.36.1",
-    "soytecCreator": "0.36.1",
-    "soytecServiceContracts": "0.1.2"
+    "soytecProtocol": "0.37.0",
+    "soytecRuntime": "0.37.0",
+    "soytecCreator": "0.37.0",
+    "soytecServiceContracts": "0.1.3"
   },
   "contracts": {
     "serviceContracts": "1",
@@ -65,9 +65,9 @@
     },
     "soyli": {
       "repository": "soytec/soyli",
-      "version": "0.36.1",
+      "version": "0.37.0",
       "bridgeRelease": "soyli-v0.36.0",
-      "commit": "97854931c8379de7af4c709029ca08fc04d619eb"
+      "commit": "39f9311c9722ec564dab5900a735670811f5e199"
     },
     "relay": {
       "repository": "soytec/napplet-services",
